@@ -17,6 +17,9 @@ running it, resolve the conflicted files and stage them with 'git add'. It
 works after any st command that restacks: restack, insert, modify, move,
 'attach --parent' and sync.
 
+Like 'st restack', it prints a line on standard error as it starts each
+branch ("Restacking [2/5] my-branch").
+
 It can stop again on a conflict in a later branch: resolve and continue until
 it finishes. 'st abort' gives up instead.`,
 		Example: `st continue`,
@@ -38,6 +41,7 @@ it finishes. 'st abort' gives up instead.`,
 
 			backupMgr := backup.NewManager(git, repoPath)
 			engine := restack.NewEngine(git, backupMgr)
+			engine.Progress = restackProgressPrinter(cmd.ErrOrStderr())
 
 			// Load restack state to get lineage info
 			var lineage []string

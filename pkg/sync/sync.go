@@ -21,6 +21,33 @@ import (
 type Options struct {
 	DryRun   bool
 	DownOnly bool
+	// Progress, when set, is called as each step starts, and for the restack
+	// and push steps as each branch starts, so a caller can show how far a
+	// long sync has got.
+	Progress func(Progress)
+}
+
+// Step names a part of a sync that a Progress event announces.
+type Step string
+
+// Steps of a sync, in the order they run.
+const (
+	StepFetch        Step = "fetch"
+	StepDetectMerged Step = "detect-merged"
+	StepRestack      Step = "restack"
+	StepPush         Step = "push"
+	StepPushGraph    Step = "push-graph"
+)
+
+// Progress announces the step a sync is about to start.
+type Progress struct {
+	Step Step
+	// Branch is the branch about to be restacked or pushed; empty otherwise.
+	Branch string
+	// Index is Branch's 1-based position among Total. For StepDetectMerged,
+	// Total is the number of branches checked and Index is 0.
+	Index int
+	Total int
 }
 
 // Result reports what happened during sync.
@@ -71,6 +98,11 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 	gitRunner := sc.Git
 
 	result := &Result{}
+	progress := func(p Progress) {
+		if opts.Progress != nil {
+			opts.Progress(p)
+		}
+	}
 
 	hasRemote, _ := gitRunner.HasRemote()
 	if !hasRemote {
@@ -80,6 +112,7 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 	originalBranch, _ := gitRunner.GetCurrentBranch()
 
 	// 1. Fetch with prune
+	progress(Progress{Step: StepFetch})
 	if err := gitRunner.FetchPrune(); err != nil {
 		return nil, fmt.Errorf("fetch failed: %w", err)
 	}
@@ -140,6 +173,7 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 			}
 		}
 
+		progress(Progress{Step: StepDetectMerged, Total: countLocal(sc)})
 		merged, err := DetectMergedBranches(g, gitRunner, trunk)
 		if err != nil {
 			return nil, fmt.Errorf("failed to detect merged branches: %w", err)
@@ -183,6 +217,7 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 	}
 
 	// 3. Detect merged branches
+	progress(Progress{Step: StepDetectMerged, Total: countLocal(sc)})
 	merged, err := DetectMergedBranches(g, gitRunner, trunk)
 	if err != nil {
 		return nil, fmt.Errorf("failed to detect merged branches: %w", err)
@@ -297,6 +332,9 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 	if len(lineage) > 1 { // more than just root
 		backupMgr := backup.NewManager(gitRunner, sc.RepoPath)
 		engine := restack.NewEngine(gitRunner, backupMgr)
+		engine.Progress = func(branch string, index, total int) {
+			progress(Progress{Step: StepRestack, Branch: branch, Index: index, Total: total})
+		}
 		restackResult, err := engine.RestackLineage(g, originalBranch, lineage)
 		if err != nil {
 			if restackResult != nil && restackResult.Conflicts {
@@ -332,13 +370,14 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 				toPush = append(toPush, branch)
 			}
 		}
-		if err := pushAll(sc, result, toPush, held, blocked); err != nil {
+		if err := pushAll(sc, result, toPush, held, blocked, progress); err != nil {
 			return result, err
 		}
 	}
 
 	// 8. Push shared graph ref if in shared mode
 	if !opts.DownOnly && sc.IsShared() {
+		progress(Progress{Step: StepPushGraph})
 		if err := gitRunner.PushRef(sc.SharedRef()); err != nil {
 			result.FailedPushes = append(result.FailedPushes, pushFailure(sc.SharedRef(), err))
 		}
@@ -390,6 +429,17 @@ func missingAncestor(sc *stcontext.StaccatoContext, branch string) string {
 	return ""
 }
 
+// countLocal is how many branches of the graph this clone has.
+func countLocal(sc *stcontext.StaccatoContext) int {
+	n := 0
+	for name := range sc.Graph.Branches {
+		if sc.Git.LocalBranchExists(name) {
+			n++
+		}
+	}
+	return n
+}
+
 func trackedNames(g *graph.Graph) []string {
 	names := make([]string, 0, len(g.Branches))
 	for name := range g.Branches {
@@ -399,14 +449,20 @@ func trackedNames(g *graph.Graph) []string {
 	return names
 }
 
-// pushAll pushes the branches of lineage with their metadata, then whatever
-// metadata is left to publish or remove.
-func pushAll(sc *stcontext.StaccatoContext, result *Result, lineage []string, held map[string]bool, blocked []stackmeta.Blocked) error {
+// pushAll pushes the branches of lineage with their metadata, announcing each to
+// progress, then whatever metadata is left to publish or remove.
+func pushAll(sc *stcontext.StaccatoContext, result *Result, lineage []string, held map[string]bool, blocked []stackmeta.Blocked, progress func(Progress)) error {
 	reported := map[string]bool{}
 	for _, b := range blocked {
 		reported[b.Branch] = true
 	}
 	skip := maps.Clone(held) // whose metadata is not pushed on its own either
+	started, total := 0, 0
+	for _, branch := range lineage {
+		if branch != sc.Graph.Root && !held[branch] {
+			total++
+		}
+	}
 	for _, branch := range lineage {
 		if branch == sc.Graph.Root {
 			continue
@@ -419,6 +475,8 @@ func pushAll(sc *stcontext.StaccatoContext, result *Result, lineage []string, he
 			}
 			continue
 		}
+		started++
+		progress(Progress{Step: StepPush, Branch: branch, Index: started, Total: total})
 		metaErr, err := sc.Meta().PushBranch(branch, true)
 		if err != nil {
 			result.FailedPushes = append(result.FailedPushes, pushFailure(branch, err))
