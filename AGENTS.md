@@ -121,7 +121,7 @@ st/
 - `context.Load` calls `Reconcile`, which works on refs and the graph and never touches a branch; `StaccatoContext.Save` diffs the graph against the stored one and rewrites the metadata only of branches that changed. **Removing a branch from the graph and saving removes it from every clone** at the next sync
 - The graph's `BaseSHA` has to be in the local branch; the metadata's `base` belongs to the published commits. `settle` keeps the former usable until the branch catches up
 - A branch in the graph may exist only on origin. Call `ensureLocal` / `ensureLineage` before resolving it, and filter to local branches when the lineage is the trunk's (`localLineage` in `pkg/sync`)
-- `TakePublished` decides whether origin's commits or the local ones are newer, from the last agreed head and the reflogs; a branch changed on both sides is blocked from being pushed
+- `TakePublished` decides whether origin's commits or the local ones are newer, from the last agreed head and the reflogs; a branch changed on both sides is blocked, and sync holds back its descendants too (`heldBack`)
 - `Orphans` asks `ls-remote`, because a single-branch clone has no tracking refs for other branches
 - `Setup` adds the fetch refspec, and `FetchOnce` runs right after, once per clone, non-interactively (no terminal, no askpass, 20s timeout). It is the only network access outside a command that says it uses the network
 

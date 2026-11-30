@@ -319,6 +319,91 @@ func TestSyncDoesNotOverwriteABranchBothSidesChanged(t *testing.T) {
 	}
 }
 
+func TestSyncHoldsBackTheBranchesAboveOneBothSidesChanged(t *testing.T) {
+	bare, _ := newRemote(t)
+	a := cloneOf(t, bare)
+	a.stack("f1", "f2")
+	a.st("sync")
+	b := cloneOf(t, bare)
+	b.git("checkout", "--quiet", "f1")
+	b.git("checkout", "--quiet", "f2")
+	b.st("sync")
+
+	a.git("checkout", "--quiet", "f1")
+	a.commit("from-a.txt", "a")
+	a.git("checkout", "--quiet", "f2")
+	a.st("sync")
+	b.git("checkout", "--quiet", "f1")
+	b.commit("from-b.txt", "b")
+	b.git("checkout", "--quiet", "f2")
+	mine := b.git("rev-parse", "f1")
+	before := a.git("ls-remote", "origin")
+
+	for _, sync := range []string{"first", "second"} {
+		out, err := b.try("sync")
+		if err == nil {
+			t.Errorf("the %s sync exited 0:\n%s", sync, out)
+		}
+		assertContains(t, out, "f1 was changed here and on origin")
+	}
+	// f2 worked on here is held back as well, and said to be.
+	b.commit("f2-from-b.txt", "b")
+	out, _ := b.try("sync")
+	assertContains(t, out, "failed to push f2")
+
+	if after := a.git("ls-remote", "origin"); after != before {
+		t.Errorf("the remote changed:\n%s\nwant\n%s", after, before)
+	}
+	if got := b.git("rev-parse", "f1"); got != mine {
+		t.Error("sync rewrote the f1 that has to be reconciled by hand")
+	}
+
+	// Once f1 is reconciled, both go out, with everybody's work.
+	b.git("checkout", "--quiet", "f1")
+	b.git("rebase", "--quiet", "origin/f1")
+	b.git("checkout", "--quiet", "f2")
+	b.st("sync")
+	for _, file := range []string{"from-a.txt", "from-b.txt", "f2-from-b.txt"} {
+		b.git("cat-file", "-e", "origin/f2:"+file)
+	}
+}
+
+func TestSyncOnTheTrunkWithABranchWhoseParentWasNeverCheckedOut(t *testing.T) {
+	bare, trunk := newRemote(t)
+	a := cloneOf(t, bare)
+	a.stack("f1", "f2", "f3")
+	a.st("sync")
+	heads := a.git("ls-remote", "--heads", "origin")
+	c := cloneOf(t, bare)
+	c.git("checkout", "--quiet", "f2")
+	c.git("checkout", "--quiet", trunk)
+
+	c.st("sync")
+
+	if got := c.git("ls-remote", "--heads", "origin"); got != heads {
+		t.Errorf("branches on the remote changed:\n%s\nwant\n%s", got, heads)
+	}
+	if got := c.git("for-each-ref", "refs/heads/f3"); got != "" {
+		t.Errorf("sync created f3, which nothing here needs: %s", got)
+	}
+}
+
+func TestSyncWhereTheParentCannotBeCreated(t *testing.T) {
+	bare, _ := newRemote(t)
+	a := cloneOf(t, bare)
+	a.stack("f1", "f2")
+	a.st("sync")
+	c := cloneOf(t, bare, "--single-branch", "--branch", "f2")
+	c.commit("more.txt", "more")
+
+	out := c.st("sync")
+
+	assertContains(t, out, "f2 was not restacked")
+	if got := c.git("ls-remote", "origin", "refs/heads/f2")[:40]; got != c.git("rev-parse", "f2") {
+		t.Error("f2 was not pushed")
+	}
+}
+
 func TestMetadataChangedSinceTheFetchIsNotOverwritten(t *testing.T) {
 	bare, _ := newRemote(t)
 	a := cloneOf(t, bare)

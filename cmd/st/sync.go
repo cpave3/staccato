@@ -41,10 +41,11 @@ If the restack stops on a conflict, resolve it, run 'st continue', then run
 worktree is taken out of the stack but deleted only by a later sync.
 
 On the trunk the lineage is every stack, of which only the branches this clone
-has are restacked and pushed.
+has are restacked and pushed. The branches below those are created if needed.
 
-A branch that was changed both here and on origin is not pushed: st sync says
-so, and exits 1. A branch whose push is refused (by a hook, a protected branch,
+A branch that was changed both here and on origin is left as it is, and so are
+the branches stacked on it: st sync does not restack or push them, says so, and
+exits 1. A branch whose push is refused (by a hook, a protected branch,
 a lease that is out of date, or a proxy holding it for approval) does not stop
 the others from being pushed. After the summary, st sync prints a warning naming each
 such branch with git's reason, and then exits 1.
