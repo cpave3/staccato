@@ -117,37 +117,100 @@ func (s *Store) hash(b *graph.Branch, trunk string) (string, error) {
 	return s.git.RunWith(nil, string(encode(b, trunk)), "hash-object", "-w", "--stdin")
 }
 
-// updateRefs points each ref at its blob; "" deletes the ref. Deletions come
-// first, so that a/b can replace a. A ref that cannot be changed does not keep
-// the others from it.
+// updateRefs points each ref at its blob; "" deletes the ref. A ref that cannot
+// be changed does not keep the others from it.
 func (s *Store) updateRefs(prefix string, changes map[string]string) error {
-	var deletes, updates strings.Builder
+	failed := s.tryRefs(prefix, changes)
+	var failures []error
+	for _, name := range sortedKeys(failed) {
+		failures = append(failures, errors.New(failed[name]))
+	}
+	return errors.Join(failures...)
+}
+
+// tryRefs is updateRefs, returning why for each name that failed. Deletions
+// come first, so that a/b can replace a.
+func (s *Store) tryRefs(prefix string, changes map[string]string) map[string]string {
+	failed := map[string]string{}
+	var deletes, updates []string
+	line := map[string]string{}
 	for _, name := range sortedKeys(changes) {
 		if oid := changes[name]; oid == "" {
-			fmt.Fprintf(&deletes, "delete %s%s\n", prefix, name)
+			deletes = append(deletes, name)
+			line[name] = fmt.Sprintf("delete %s%s\n", prefix, name)
 		} else {
-			fmt.Fprintf(&updates, "update %s%s %s\n", prefix, name, oid)
+			updates = append(updates, name)
+			line[name] = fmt.Sprintf("update %s%s %s\n", prefix, name, oid)
 		}
 	}
-	var failures []error
-	for _, stdin := range []string{deletes.String(), updates.String()} {
-		if stdin == "" {
+	for _, names := range [][]string{deletes, updates} {
+		var all strings.Builder
+		for _, name := range names {
+			all.WriteString(line[name])
+		}
+		if len(names) == 0 {
 			continue
 		}
-		if _, err := s.git.Output(nil, stdin, "update-ref", "--stdin"); err == nil {
+		if _, err := s.git.Output(nil, all.String(), "update-ref", "--stdin"); err == nil {
 			continue
 		}
 		// One bad ref fails them all; find it.
-		for _, line := range strings.SplitAfter(stdin, "\n") {
-			if line == "" {
-				continue
-			}
-			if _, err := s.git.Output(nil, line, "update-ref", "--stdin"); err != nil {
-				failures = append(failures, fmt.Errorf("stack metadata could not be written: %s", gitReason(err)))
+		for _, name := range names {
+			if _, err := s.git.Output(nil, line[name], "update-ref", "--stdin"); err != nil {
+				failed[name] = fmt.Sprintf("the stack metadata of '%s' could not be written, and will be by a later command: %s", name, gitReason(err))
 			}
 		}
 	}
-	return errors.Join(failures...)
+	return failed
+}
+
+// writeLocal makes the changes to the local metadata. One that cannot be made
+// is recorded in synced, so that the next command makes it and nothing is
+// published from the outdated ref meanwhile. It returns what to tell the user.
+func (s *Store) writeLocal(changes map[string]string, synced map[string]agreed) []string {
+	failed := s.tryRefs(RefPrefix, changes)
+	var notices []string
+	for _, name := range sortedKeys(changes) {
+		a := synced[name]
+		a.Pending = ""
+		if why, ok := failed[name]; ok {
+			notices = append(notices, why)
+			if a.Pending = changes[name]; a.Pending == "" {
+				a.Pending = pendingRemoval
+			}
+		}
+		synced[name] = a
+	}
+	return notices
+}
+
+// resume applies the changes that could not be written before to r, and
+// returns them to be tried again.
+func (s *Store) resume(g *graph.Graph, r refs, synced map[string]agreed) (map[string]string, error) {
+	changes := map[string]string{}
+	for name, a := range synced {
+		switch a.Pending {
+		case "":
+		case pendingRemoval:
+			changes[name] = ""
+			delete(r.local, name)
+		default:
+			oid := a.Pending
+			if _, err := s.git.Run("cat-file", "-e", oid); err != nil {
+				// Git cleaned up the blob, which no ref pointed at.
+				b, ok := g.Branches[name]
+				if !ok {
+					continue
+				}
+				if oid, err = s.hash(b, g.Root); err != nil {
+					return nil, err
+				}
+			}
+			changes[name] = oid
+			r.local[name] = oid
+		}
+	}
+	return changes, nil
 }
 
 // gitReason is the first line git printed for a failed command.
@@ -163,12 +226,23 @@ func gitReason(err error) string {
 // Save brings the local metadata in line with a change of the graph from
 // before to after. Branches the change did not touch keep their metadata, so
 // that only real edits have to be pushed.
-func (s *Store) Save(before, after *graph.Graph) error {
+//
+// Metadata that cannot be written does not fail it: the notices say so, and
+// later commands try again.
+func (s *Store) Save(before, after *graph.Graph) (notices []string, err error) {
 	r, err := s.readRefs()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	changes := map[string]string{}
+	synced, err := s.loadSynced()
+	if err != nil {
+		return nil, err
+	}
+	syncedBefore := maps.Clone(synced)
+	changes, err := s.resume(after, r, synced)
+	if err != nil {
+		return nil, err
+	}
 	var removed []string
 	if before != nil {
 		for name := range before.Branches {
@@ -178,11 +252,6 @@ func (s *Store) Save(before, after *graph.Graph) error {
 			}
 		}
 	}
-	synced, err := s.loadSynced()
-	if err != nil {
-		return err
-	}
-	syncedBefore := maps.Clone(synced)
 	for _, name := range removed {
 		// Known to be on origin, so that its absence here reads as an edit and
 		// not as metadata yet to come.
@@ -205,7 +274,7 @@ func (s *Store) Save(before, after *graph.Graph) error {
 		}
 		oid, err := s.hash(b, after.Root)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if oid != r.local[name] {
 			changes[name] = oid
@@ -218,12 +287,11 @@ func (s *Store) Save(before, after *graph.Graph) error {
 			}
 		}
 	}
+	notices = s.writeLocal(changes, synced)
 	if !maps.Equal(synced, syncedBefore) {
-		if err := s.saveSynced(synced); err != nil {
-			return err
-		}
+		err = s.saveSynced(synced)
 	}
-	return s.updateRefs(RefPrefix, changes)
+	return notices, err
 }
 
 // agreed is what this clone and origin both had for a branch when they last
@@ -233,7 +301,12 @@ type agreed struct {
 	Meta string `json:"meta,omitempty"`
 	// Head is the branch's commit.
 	Head string `json:"head,omitempty"`
+	// Pending is the blob the local ref should have but could not be given, or
+	// pendingRemoval.
+	Pending string `json:"pending,omitempty"`
 }
+
+const pendingRemoval = "-"
 
 func (s *Store) syncedPath() string { return filepath.Join(s.gitDir, "stack", "synced.json") }
 

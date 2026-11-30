@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"strings"
 
 	"github.com/cpave3/staccato/pkg/git"
 	"github.com/cpave3/staccato/pkg/graph"
@@ -237,13 +236,11 @@ func (sc *StaccatoContext) Save() error {
 		// The shared ref may be gone (a fetch can prune it); it is rewritten.
 		before = nil
 	}
-	// The graph is what st works from. Metadata that could not be written is
-	// written by the next Load, so it fails no command.
-	if err := sc.Meta().Save(before, sc.Graph); err != nil {
-		for _, line := range strings.Split(err.Error(), "\n") {
-			sc.notice("%s", line)
-		}
+	notices, err := sc.Meta().Save(before, sc.Graph)
+	if err != nil {
+		return err
 	}
+	sc.Notices = append(sc.Notices, notices...)
 	return sc.write()
 }
 

@@ -58,7 +58,7 @@ func repairFromPRs(out io.Writer, dryRun bool) error {
 	if err := sc.Save(); err != nil {
 		return fmt.Errorf("failed to save graph: %w", err)
 	}
-	return pushRepaired(sc, found.added)
+	return pushWithAncestry(sc, found.added)
 }
 
 // defaultBranch is the branch origin's HEAD points at, or fallback when this
@@ -151,12 +151,13 @@ func addFromRemote(g *graph.Graph, r *git.Runner, head, parent string) error {
 	return nil
 }
 
-// pushRepaired pushes the metadata of the repaired branches, and of the
+// pushWithAncestry pushes the metadata of the named branches, and of the
 // branches below them: a stack is of no use to another clone without its
 // bottom. A branch below that this clone changed is left to 'st sync'.
-func pushRepaired(sc *stcontext.StaccatoContext, names []string) error {
+func pushWithAncestry(sc *stcontext.StaccatoContext, names []string) error {
 	push := map[string]bool{}
 	for _, name := range names {
+		push[name] = true
 		for _, below := range restack.GetAncestors(sc.Graph, name) {
 			here, err := sc.Git.Run("rev-parse", "--verify", "-q", "refs/heads/"+below)
 			there, _ := sc.Git.Run("rev-parse", "--verify", "-q", "refs/remotes/origin/"+below)
@@ -164,7 +165,6 @@ func pushRepaired(sc *stcontext.StaccatoContext, names []string) error {
 				push[below] = true
 			}
 		}
-		push[name] = true
 	}
 	var failed []string
 	for _, name := range sortedNames(push) {

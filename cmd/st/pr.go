@@ -75,6 +75,8 @@ st pr make --web`,
 				}
 				if metaErr != nil {
 					printer.Warning("the branch was pushed without its stack metadata: %v", metaErr)
+				} else if err := pushWithAncestry(sc, []string{currentBranch}); err != nil {
+					printer.Warning("the branches below it are in no stack on origin: %v", err)
 				}
 			}
 

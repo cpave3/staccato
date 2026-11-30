@@ -25,7 +25,17 @@ func (s *Store) PushBranch(name string, force bool) (metaErr, err error) {
 		return nil, err
 	}
 	ref, local := RefPrefix+name, r.local[name]
-	if removedElsewhere(local, r.fetched[name], synced[name]) {
+	if synced[name].Pending != "" {
+		if err := s.git.Push(name, force); err != nil {
+			return nil, err
+		}
+		return errPending(name), s.recordPush(name, "")
+	}
+	kept, err := s.keptBack(r, synced, false)
+	if err != nil {
+		return nil, err
+	}
+	if kept[name] {
 		local = ""
 	}
 	if local == "" || local == r.fetched[name] {
@@ -69,6 +79,43 @@ func (s *Store) PushBranch(name string, force bool) (metaErr, err error) {
 // and this one has not edited it since. It is kept here, but not pushed back.
 func removedElsewhere(local, fetched string, a agreed) bool {
 	return fetched == "" && local != "" && local == a.Meta
+}
+
+// keptBack is the branches whose metadata stays off origin because another
+// clone removed it, unless a branch that origin has, or is about to be given
+// (onOrigin false), is stacked on it: without the branches below it, no other
+// clone could place that one.
+func (s *Store) keptBack(r refs, synced map[string]agreed, onOrigin bool) (map[string]bool, error) {
+	kept := map[string]bool{}
+	for name, local := range r.local {
+		if removedElsewhere(local, r.fetched[name], synced[name]) {
+			kept[name] = true
+		}
+	}
+	if len(kept) == 0 {
+		return kept, nil
+	}
+	entries, _, err := s.readEntries(r)
+	if err != nil {
+		return nil, err
+	}
+	needed := map[string]bool{}
+	for name, local := range r.local {
+		if kept[name] || onOrigin && r.fetched[name] == "" {
+			continue
+		}
+		for parent := entries[local].Parent; kept[parent] && !needed[parent]; parent = entries[r.local[parent]].Parent {
+			needed[parent] = true
+		}
+	}
+	for name := range needed {
+		delete(kept, name)
+	}
+	return kept, nil
+}
+
+func errPending(name string) error {
+	return fmt.Errorf("the stack metadata of %s could not be written in this clone", name)
 }
 
 // lease lets a push replace ref only while origin has oid there ("" for no ref).
@@ -144,9 +191,18 @@ func (s *Store) PushPending(skip map[string]bool) (updated, removed []string, fa
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	kept, err := s.keptBack(r, synced, true)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, name := range sortedKeys(synced) {
+		if synced[name].Pending != "" && !skip[name] {
+			failures = append(failures, Failure{name, errPending(name)})
+		}
+	}
 	for _, name := range sortedKeys(r.local) {
 		local, tracking := r.local[name], r.tracking[name]
-		if removedElsewhere(local, r.fetched[name], synced[name]) {
+		if kept[name] || synced[name].Pending != "" {
 			continue
 		}
 		if skip[name] || local == r.fetched[name] || tracking == "" || r.tip(name) != tracking {
@@ -160,7 +216,7 @@ func (s *Store) PushPending(skip map[string]bool) (updated, removed []string, fa
 	}
 	for _, name := range sortedKeys(r.fetched) {
 		// Metadata never held here was not removed here.
-		if r.local[name] != "" || synced[name].Meta == "" {
+		if r.local[name] != "" || synced[name].Meta == "" || synced[name].Pending != "" {
 			continue
 		}
 		if err := s.pushMeta(name, "", r.fetched[name]); err != nil {
@@ -179,6 +235,13 @@ func (s *Store) PushMetadata(name string) error {
 	if err != nil {
 		return err
 	}
+	synced, err := s.loadSynced()
+	if err != nil {
+		return err
+	}
+	if synced[name].Pending != "" {
+		return errPending(name)
+	}
 	local := r.local[name]
 	if local == "" {
 		return fmt.Errorf("%s has no metadata", name)
@@ -187,10 +250,6 @@ func (s *Store) PushMetadata(name string) error {
 		return nil
 	}
 	if err := s.pushMeta(name, RefPrefix+name, r.fetched[name]); err != nil {
-		return err
-	}
-	synced, err := s.loadSynced()
-	if err != nil {
 		return err
 	}
 	a := synced[name]

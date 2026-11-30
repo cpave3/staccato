@@ -679,6 +679,34 @@ func TestExistingStackWithAStaleEntryKeepsWorking(t *testing.T) {
 	}
 }
 
+func TestStackingOnABranchDetachedElsewherePublishesAWholeStack(t *testing.T) {
+	for _, publish := range []string{"sync", "pr make"} {
+		a, bare, trunk := looseStack(t)
+		a.stack("f1")
+		a.st("sync")
+		b := cloneOf(t, bare)
+		b.git("checkout", "--quiet", "f1")
+		b.st("sync")
+		a.st("detach", "f1")
+		a.git("checkout", "--quiet", trunk)
+		a.st("sync")
+		b.st("sync")
+
+		b.st("append", "f2")
+		b.commit("f2.txt", "f2")
+		if publish == "sync" {
+			b.st("sync")
+		} else {
+			bin := t.TempDir()
+			os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			b.st("pr", "make", "--title", "x", "--description", "y")
+		}
+
+		cloneOf(t, bare).wantParents(map[string]string{"f1": trunk, "f2": "f1"})
+	}
+}
+
 func TestMetadataThatCannotBeWrittenDoesNotStopACommand(t *testing.T) {
 	bare, trunk := newRemote(t)
 	c := cloneOf(t, bare)
@@ -734,6 +762,124 @@ func TestExistingSharedGraphMigrates(t *testing.T) {
 	c.wantParents(map[string]string{"f1": trunk})
 	assertContains(t, c.st("graph", "which"), "Shared")
 	cloneOf(t, bare).wantParents(map[string]string{"f1": trunk})
+}
+
+// lockMeta leaves a lock on a branch's metadata ref, as after a crash, and
+// returns what removes it.
+func (c *clone) lockMeta(name string) func() {
+	c.t.Helper()
+	lock := filepath.Join(c.dir, ".git", "refs", "staccato", "meta", name+".lock")
+	os.MkdirAll(filepath.Dir(lock), 0o755)
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		c.t.Fatal(err)
+	}
+	return func() { os.Remove(lock) }
+}
+
+func TestDetachWhoseMetadataCouldNotBeWrittenIsRetried(t *testing.T) {
+	bare, trunk := newRemote(t)
+	c := cloneOf(t, bare)
+	c.stack("f1")
+	c.st("sync")
+	unlock := c.lockMeta("f1")
+
+	c.st("detach", "f1")
+	c.wantParents(map[string]string{}) // still locked
+	c.git("checkout", "--quiet", trunk)
+	c.try("sync")
+	c.wantParents(map[string]string{})
+	unlock()
+	c.st("log")
+
+	c.wantParents(map[string]string{})
+	if got := c.git("for-each-ref", "refs/staccato/meta/f1"); got != "" {
+		t.Errorf("f1 still has metadata: %s", got)
+	}
+	c.st("sync")
+	if len(c.remoteMeta()) != 0 {
+		t.Error("the detach did not reach the remote")
+	}
+}
+
+func TestRestackWhoseMetadataCouldNotBeWrittenIsRetried(t *testing.T) {
+	bare, trunk := newRemote(t)
+	c := cloneOf(t, bare)
+	c.stack("f1")
+	c.st("sync")
+	published := c.remoteMeta()["f1"]
+	m := cloneOf(t, bare)
+	m.commit("trunk.txt", "moved")
+	m.git("push", "--quiet", "origin", trunk)
+	c.git("fetch", "--quiet", "origin", trunk+":"+trunk)
+	unlock := c.lockMeta("f1")
+
+	c.st("restack")
+	out, err := c.try("sync")
+
+	if err == nil {
+		t.Errorf("sync exited 0 although f1's metadata could not be published:\n%s", out)
+	}
+	if got := c.remoteMeta()["f1"]; got != published {
+		t.Error("sync published metadata while the local one was outdated")
+	}
+	if got := c.git("ls-remote", "origin", "refs/heads/f1")[:40]; got != c.git("rev-parse", "f1") {
+		t.Error("the branch itself was not pushed")
+	}
+	unlock()
+	c.st("log")
+	assertContains(t, c.git("cat-file", "blob", "refs/staccato/meta/f1"), `"base":"`+c.git("rev-parse", trunk)+`"`)
+	c.st("sync")
+	if got := c.remoteMeta()["f1"]; got != c.git("rev-parse", "refs/staccato/meta/f1") {
+		t.Error("the retried metadata did not reach the remote")
+	}
+}
+
+func TestOutdatedMetadataIsNotPublishedForANewBranch(t *testing.T) {
+	bare, trunk := newRemote(t)
+	c := cloneOf(t, bare)
+	c.stack("f1")
+	c.git("checkout", "--quiet", trunk)
+	c.commit("trunk.txt", "moved")
+	c.git("push", "--quiet", "origin", trunk)
+	c.git("checkout", "--quiet", "f1")
+	unlock := c.lockMeta("f1")
+	c.st("restack")
+
+	c.try("sync")
+
+	if got := c.remoteMeta(); len(got) != 0 {
+		t.Errorf("sync published metadata with the base before the restack: %v", got)
+	}
+	unlock()
+	c.st("sync")
+	cloneOf(t, bare).wantParents(map[string]string{"f1": trunk})
+}
+
+func TestFetchedMetadataThatCouldNotBeWrittenIsRetried(t *testing.T) {
+	bare, trunk := newRemote(t)
+	a := cloneOf(t, bare)
+	a.stack("f1")
+	a.stack("g1")
+	a.st("sync")
+	a.git("checkout", "--quiet", "f1")
+	a.st("sync")
+	b := cloneOf(t, bare)
+	b.st("log")
+	a.st("move", "--onto", "g1")
+	a.st("sync")
+	b.git("fetch", "--quiet")
+	unlock := b.lockMeta("f1")
+
+	b.wantParents(map[string]string{"f1": "g1", "g1": trunk})
+	unlock()
+	out := b.st("log")
+
+	if strings.Contains(out, "was stacked on") {
+		t.Errorf("origin's metadata was taken for an edit made here:\n%s", out)
+	}
+	if got, want := b.git("rev-parse", "refs/staccato/meta/f1"), a.git("rev-parse", "refs/staccato/meta/f1"); got != want {
+		t.Errorf("f1's metadata is %s, want origin's %s", got, want)
+	}
 }
 
 func TestRefspecIsAddedOnce(t *testing.T) {

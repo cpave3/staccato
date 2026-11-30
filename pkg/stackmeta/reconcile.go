@@ -3,7 +3,6 @@ package stackmeta
 import (
 	"fmt"
 	"maps"
-	"strings"
 
 	"github.com/cpave3/staccato/pkg/graph"
 )
@@ -43,7 +42,10 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 	}
 	syncedBefore := maps.Clone(synced)
 	report := &Report{}
-	changes := map[string]string{}
+	changes, err := s.resume(g, r, synced)
+	if err != nil {
+		return nil, err
+	}
 	setLocal := func(name, oid string) {
 		r.local[name] = oid
 		changes[name] = oid
@@ -220,9 +222,7 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 		}
 	}
 
-	if err := s.updateRefs(RefPrefix, changes); err != nil {
-		report.Notices = append(report.Notices, strings.Split(err.Error(), "\n")...)
-	}
+	report.Notices = append(report.Notices, s.writeLocal(changes, synced)...)
 	if !maps.Equal(synced, syncedBefore) {
 		if err := s.saveSynced(synced); err != nil {
 			return nil, err
