@@ -33,6 +33,7 @@ st/
 │   ├── attach/            # Lazy attachment logic
 │   ├── split/             # Split one branch into stacked branches from a plan
 │   ├── stackexec/         # Run a command on every branch of a lineage
+│   ├── stackmeta/         # Per-branch metadata refs: merge, push, prune
 │   ├── transfer/          # Graph export document and per-branch import merge
 │   ├── version/           # The binary's version (stamped at release build)
 │   ├── selfupdate/        # Find the newest GitHub release and install it
@@ -115,6 +116,15 @@ st/
 - `Apply(sc, plan)`: `merge --ff-only` for the checked-out branch first (a refusal re-decides with it skipped), then one `update-ref --stdin` transaction with expected old values, then one `sc.Save()` (local or shared)
 - Shared mode's `sync.ReconcileGraphs` is separate and unchanged
 
+#### pkg/stackmeta
+- One ref per stacked branch, `refs/staccato/meta/<branch>`, holding `{format, parent, base, trunk}`. Three records are compared: local ref, fetched ref (`refs/staccato-remote/origin/<branch>`) and last agreed (`.git/stack/synced.json`). Fetched refs are kept apart from local ones because `git fetch --prune` may overwrite or delete them at any time
+- `context.Load` calls `Reconcile`, which works on refs and the graph and never touches a branch; `StaccatoContext.Save` diffs the graph against the stored one and rewrites the metadata only of branches that changed. **Removing a branch from the graph and saving removes it from every clone** at the next sync
+- The graph's `BaseSHA` has to be in the local branch; the metadata's `base` belongs to the published commits. `settle` keeps the former usable until the branch catches up
+- A branch in the graph may exist only on origin. Call `ensureLocal` / `ensureLineage` before resolving it, and filter to local branches when the lineage is the trunk's (`localLineage` in `pkg/sync`)
+- `TakePublished` decides whether origin's commits or the local ones are newer, from the last agreed head and the reflogs; a branch changed on both sides is blocked from being pushed
+- `Orphans` asks `ls-remote`, because a single-branch clone has no tracking refs for other branches
+- `Setup` adds the fetch refspec, and `FetchOnce` runs right after, once per clone, non-interactively (no terminal, no askpass, 20s timeout). It is the only network access outside a command that says it uses the network
+
 #### pkg/version and pkg/selfupdate
 - `version.stamped` is set by `-ldflags -X github.com/cpave3/staccato/pkg/version.stamped=vX.Y.Z` in `task build:release`. Only a stamped `vX.Y.Z` is a release (`IsRelease`); a `go install …@vX.Y.Z` build reports its module version but is not a release; anything else is `dev`
 - `selfupdate` is adapted from Legato's `internal/engine/selfupdate`: keep the two the same shape so a fix carries across. `st update` is the only command that contacts GitHub; tests point it at an `httptest` server with `ST_RELEASES_API`
@@ -173,6 +183,7 @@ Both `attachTUI` and `switchTUI` in `cmd/st/`:
 | `graph share` | Move graph to shared git ref | — |
 | `graph local` | Move graph back to local file | — |
 | `graph which` | Show current storage mode | — |
+| `graph repair` | Correct bases and heads, or rebuild stacks from open PRs | `--dry-run`, `--from-prs` |
 | `graph export` | Write a stack's graph as a document for another clone | `--branch`, `--all`, `--output`, `--remote`, `--allow-unpushed` |
 | `graph import <file\|->` | Merge a graph document into this clone's graph | `--remote`, `--no-fetch`, `--dry-run`, `--json` |
 
@@ -246,7 +257,7 @@ go test ./pkg/restack/... -v
 - **Never hardcode branch names like `"main"`** — use the `root` variable from `setupRepoWithStack`. The default branch depends on the user's git config (`main` vs `master`).
 - **Never test TUI launch via `runStExpectError`** expecting a TTY failure — it blocks for ~40s waiting for input. Use model-level tests instead (construct the TUI model directly, send `tea.KeyMsg`).
 - `loadGraph` helper checks shared ref first, then falls back to local file — mirrors `getContext` behavior.
-- **Avoid network calls in tests**: `FetchRef` and `PushRef` hit the network. Test repos using `AddRemote()` get local bare repos, not real remotes. Never trigger speculative fetches in `getContext` — that causes credential prompts against the user's real GitHub remote.
+- **Avoid network calls in tests**: `FetchRef` and `PushRef` hit the network. Test repos using `AddRemote()` get local bare repos, not real remotes. Never trigger speculative fetches in `getContext` — that causes credential prompts against the user's real GitHub remote. The one exception is `stackmeta.FetchOnce`, which cannot prompt.
 
 ## Build & Run
 

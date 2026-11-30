@@ -92,7 +92,7 @@ Every command documents itself: `st --help` lists them all with examples, `st <c
 | `st graph share`      | Share the graph via a pushable/fetchable git ref   |                               |
 | `st graph local`      | Move the graph back to local-only storage          |                               |
 | `st graph which`      | Show current graph storage mode                    |                               |
-| `st graph repair`     | Reconcile current stack with local branch history  | `--dry-run`                   |
+| `st graph repair`     | Reconcile current stack with local branch history, or rebuild stacks from open PRs | `--dry-run`, `--from-prs` |
 | `st split describe [branch]` | Print a branch's commits and changed files as JSON | |
 | `st split apply <plan>` | Split a branch into stacked branches from a JSON plan | `--dry-run`, `--exec <cmd>`, `--json` |
 | `st exec <command>`   | Run a command on every branch of the current stack and report which pass | `--fail-fast`, `--json` |
@@ -227,7 +227,7 @@ TUI commands require an interactive terminal (TTY). Use `st attach --auto` or `s
 
 - Think in branches, not commits
 - Each branch stores parent, base SHA, and head SHA
-- Metadata persisted locally or shared via git ref
+- Metadata kept in a git ref per branch and pushed with it, so every clone has the stack
 
 ### Deterministic Restacking
 
@@ -307,11 +307,38 @@ Hooks have a 30-second timeout.
 
 ## Configuration
 
-By default, stack metadata is stored locally in `.git/stack/graph.json` (invisible to git, local-only).
+The graph is stored locally in `.git/stack/graph.json` (invisible to git). Each branch's place in its stack is also kept in a git ref that travels with the branch.
+
+### How stacks travel between clones
+
+Nothing has to be exported or imported. Work in any clone, `st sync`, and fetch in the others:
+
+```bash
+st sync                     # where the stack was built: pushes branches and metadata
+git fetch && st log         # in any other clone: the stack is there
+git checkout feature/ui     # carry on: st sync, st restack, st append …
+```
+
+- **Metadata refs.** `refs/staccato/meta/<branch>` points at a small JSON blob for each stacked branch. One ref per branch means that clones editing different stacks never overwrite each other.
+- **Push.** `st sync` and `st pr make` push a branch and its metadata atomically. Metadata that changed on its own (a reparent, a detach) is pushed alone by `st sync`. If the remote takes branches but refuses the metadata, the branch is pushed anyway, and `st sync` warns and exits 1.
+- **Fetch.** The first time `st` runs in a clone it adds the fetch refspec `+refs/staccato/meta/*:refs/staccato-remote/origin/*` to `origin`, says so, and fetches the metadata once (without ever asking for a password). From then on `git fetch` and `st sync` bring it.
+- **Merge.** Fetched metadata is applied to the branches you have not changed. An edit of yours that is not pushed yet stays, and st reports a fetched one that contradicts it; `st sync` then pushes yours.
+- **Branches.** A branch that exists only on origin is shown in the stack. The ones in the stack you are on are created when a command needs them. `st sync` and `st restack` move a branch to what another clone published if you have no work of your own on it; a branch changed on both sides is reported and not pushed. On the trunk, `st sync` works only on branches you have.
+- **Clean-up.** When a branch is merged, deleted or detached, `st sync` removes its metadata here and on origin. Other clones drop it at their next `st sync`.
+- **Existing graphs.** The first run writes the metadata of the graph a clone already has; the next `st sync` pushes it.
+- **Repair.** For stacks whose metadata was never pushed, `st graph repair --from-prs` rebuilds it from GitHub's open pull requests (each one based on another's branch), and pushes it. `--dry-run` shows what it would record.
+
+The metadata document:
+
+```json
+{"format":1,"parent":"feature-a","base":"<commit of the parent it was stacked on>","trunk":"main"}
+```
+
+A document with a higher `format` than st knows is reported and left alone. Unknown fields are ignored.
 
 ### Shared Mode
 
-For teams, the graph can be shared via a git ref (`refs/staccato/graph`):
+The whole graph can also be kept in a git ref of your own (`refs/staccato/graphs/<id>`) instead of the local file. Stacks travel between clones without it:
 
 ```bash
 st graph share    # Move local graph to a shared git ref
@@ -321,14 +348,13 @@ st graph local    # Move back to local-only storage
 
 In shared mode:
 
-- The graph is stored as a blob at `refs/staccato/graph` — invisible to checkout but pushable/fetchable
+- The graph is stored as a blob at `refs/staccato/graphs/<id>`, where the id comes from your git `user.email` — invisible to checkout but pushable/fetchable
 - `st sync` automatically pushes the graph ref alongside branches
 - A fetch refspec is configured so `git fetch` pulls the graph ref too
-- Teammates cloning the repo get the shared graph on their first `st sync`
 
-### Moving a stack to another clone
+### Moving a stack in a file
 
-`st graph export` writes the current stack's graph (or `--all`) as a JSON document, after checking each branch is pushed. `st graph import <file>` in another clone fetches those branches and merges the document into that clone's graph branch by branch: a missing branch is created, one that is behind is fast-forwarded, and one with local commits the document lacks is left alone and reported. `--dry-run` shows what it would do. See `st graph import --help` for every outcome.
+Use this where the metadata refs cannot be pushed or fetched. `st graph export` writes the current stack's graph (or `--all`) as a JSON document, after checking each branch is pushed. `st graph import <file>` in another clone fetches those branches and merges the document into that clone's graph branch by branch: a missing branch is created, one that is behind is fast-forwarded, and one with local commits the document lacks is left alone and reported. `--dry-run` shows what it would do. See `st graph import --help` for every outcome.
 
 ```bash
 st sync && st graph export --output stack.json    # where the stack was built

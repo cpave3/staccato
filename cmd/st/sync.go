@@ -44,9 +44,9 @@ On the trunk the lineage is every stack, of which only the branches this clone
 has are restacked and pushed.
 
 A branch that was changed both here and on origin is not pushed: st sync says
-so, and exits 1. A branch whose push is refused (by a hook, a protected branch, a lease that
-is out of date, or a proxy holding it for approval) does not stop the others
-from being pushed. After the summary, st sync prints a warning naming each
+so, and exits 1. A branch whose push is refused (by a hook, a protected branch,
+a lease that is out of date, or a proxy holding it for approval) does not stop
+the others from being pushed. After the summary, st sync prints a warning naming each
 such branch with git's reason, and then exits 1.
 
 With --json, st sync prints only a JSON object on standard output once it is

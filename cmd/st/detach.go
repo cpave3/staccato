@@ -13,7 +13,8 @@ func detachCmd() *cobra.Command {
 		Long: `Removes the branch from the stack; without [branch], the current branch. The
 git branch and its commits are left alone. Its children are given its parent
 as their new parent. They keep the detached branch's commits, which become
-part of their own change.
+part of their own change. The next 'st sync' takes it out of the stack in every
+other clone too.
 
 Afterwards, run 'st restack' from the tip of the stack to bring the stack's
 record up to date. To delete the git branch as well, use 'st delete'.`,

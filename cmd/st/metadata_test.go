@@ -243,6 +243,10 @@ func TestMetadataOnlyChangeLeavesTheBranchAlone(t *testing.T) {
 	a.stack("f1", "f2")
 	a.st("sync")
 	heads, meta := a.git("ls-remote", "--heads", "origin"), a.remoteMeta()
+	b := cloneOf(t, bare)
+	b.git("checkout", "--quiet", "f1")
+	b.git("checkout", "--quiet", "f2")
+	b.st("log")
 
 	a.git("checkout", "--quiet", "f1")
 	a.st("detach", "f1")
@@ -260,6 +264,11 @@ func TestMetadataOnlyChangeLeavesTheBranchAlone(t *testing.T) {
 		t.Error("f2 was reparented, but its metadata on the remote is the old one")
 	}
 	cloneOf(t, bare).wantParents(map[string]string{"f2": trunk})
+	b.st("sync")
+	b.wantParents(map[string]string{"f2": trunk})
+	if b.git("for-each-ref", "refs/heads/f1") == "" {
+		t.Error("B lost its f1, which was detached and not deleted")
+	}
 }
 
 func TestUnpushedEditIsKeptAndTheOtherReported(t *testing.T) {
@@ -272,6 +281,9 @@ func TestUnpushedEditIsKeptAndTheOtherReported(t *testing.T) {
 	b.st("log")
 
 	b.st("move", "--onto", trunk)
+	if out := b.st("log"); strings.Contains(out, "'f3' was stacked") {
+		t.Errorf("an edit only made here was reported as contradicted:\n%s", out)
+	}
 	a.st("move", "--onto", "f1")
 	a.st("sync")
 	b.git("fetch", "--quiet", "--prune")
@@ -537,10 +549,10 @@ func TestLegacyRefspecIsNarrowed(t *testing.T) {
 	a.git("fetch", "--quiet", "--prune")
 
 	// The old refspec would have pruned the metadata, which is not pushed yet.
-	a.wantParents(map[string]string{"f1": trunk})
 	if a.git("for-each-ref", "refs/staccato/meta/f1") == "" {
 		t.Error("a fetch pruned metadata that was never pushed")
 	}
+	a.wantParents(map[string]string{"f1": trunk})
 }
 
 func TestFetchedMetadataIsCheckedBeforeUse(t *testing.T) {
@@ -569,6 +581,14 @@ func TestFetchedMetadataIsCheckedBeforeUse(t *testing.T) {
 	assertContains(t, out, "not a valid branch name")
 	assertContains(t, out, "needs a newer st")
 	c.wantParents(map[string]string{"f1": trunk})
+
+	// Metadata that would close a loop through a stack already here.
+	publish("f2", `{"format":1,"parent":"f1","base":"`+base+`","trunk":"`+trunk+`"}`)
+	c.git("fetch", "--quiet")
+	c.wantParents(map[string]string{"f1": trunk, "f2": "f1"})
+	publish("f1", `{"format":1,"parent":"f2","base":"`+base+`","trunk":"`+trunk+`"}`)
+	c.git("fetch", "--quiet")
+	c.wantParents(map[string]string{"f1": trunk, "f2": "f1"})
 }
 
 // mergeOnRemote merges branch into trunk with a merge commit and deletes it,

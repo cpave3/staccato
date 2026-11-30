@@ -17,8 +17,12 @@ func graphCmd() *cobra.Command {
 		Short: "Store, share, move and repair the stack graph",
 		Long: `The graph is st's record of which branch is stacked on which, with the commit
 each branch was last based on. It is kept in a file inside .git unless shared.
-'st graph export' and 'st graph import' carry a stack's graph to another
-clone, such as from an agent's machine to yours.`,
+
+Each branch's entry is also kept in a git ref of its own,
+refs/staccato/meta/<branch>, which 'st sync' pushes with the branch. Every
+clone fetches those refs, so it has the stacks built in the others; for a stack
+that has none, use 'st graph repair --from-prs'. 'st graph export' and
+'st graph import' carry a stack's graph to another clone in a file instead.`,
 		Example: `st graph which
 st graph share
 st graph repair --dry-run`,
@@ -37,9 +41,10 @@ func graphShareCmd() *cobra.Command {
 		Use:   "share",
 		Short: "Keep the graph in a git ref that can be pushed and fetched",
 		Long: `Moves the graph from the local file (.git/stack/graph.json) into a git ref of
-your own under refs/staccato/, derived from your git user.email, and sets
-origin up to fetch refs/staccato/*. 'st sync' then pushes the graph with the
-branches, so that another clone can fetch it.`,
+your own under refs/staccato/graphs/, derived from your git user.email, and
+sets origin up to fetch refs/staccato/graphs/*. 'st sync' then pushes the graph
+with the branches. Stacks reach other clones without this too: see
+'st graph --help'.`,
 		Example: `st graph share`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_, gitRunner, _, _, err := getContext()
@@ -100,7 +105,7 @@ func graphLocalCmd() *cobra.Command {
 		Use:   "local",
 		Short: "Move the graph back to the local file",
 		Long: `Copies the shared graph back to .git/stack/graph.json, deletes the git ref,
-and stops fetching refs/staccato/*.`,
+and stops fetching refs/staccato/graphs/*.`,
 		Example: `st graph local`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sc, err := loadStaccatoContext()
