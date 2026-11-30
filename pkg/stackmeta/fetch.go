@@ -14,10 +14,13 @@ import (
 const fetchTimeout = 20 * time.Second
 
 // Setup makes 'git fetch' bring origin's metadata, and reports whether it had
-// to change the configuration. Without an origin it does nothing. It narrows
+// to change the configuration for that. Without an origin it does nothing. It narrows
 // the refspec an earlier 'st graph share' left behind, which would fetch
 // origin's metadata over this clone's own.
 func (s *Store) Setup() (bool, error) {
+	if !s.enabled {
+		return false, nil
+	}
 	if _, err := s.git.Run("config", "--get", "remote."+remote+".url"); err != nil {
 		return false, nil
 	}
@@ -27,8 +30,11 @@ func (s *Store) Setup() (bool, error) {
 	for _, line := range strings.Split(out, "\n") {
 		has[strings.TrimSpace(line)] = true
 	}
-	if has[legacyRefspec] {
-		if _, err := s.git.Run("config", "--fixed-value", "--unset-all", key, legacyRefspec); err != nil {
+	if has[LegacyRefspec] {
+		if err := s.dropMirrored(); err != nil {
+			return false, err
+		}
+		if _, err := s.git.Run("config", "--fixed-value", "--unset-all", key, LegacyRefspec); err != nil {
 			return false, err
 		}
 		if !has[GraphsRefspec] {
@@ -44,6 +50,27 @@ func (s *Store) Setup() (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// dropMirrored removes the metadata that the legacy refspec fetched into this
+// clone's own refs, where it would pass for an edit made here. What this clone
+// has written is in its records or, for a branch of its graph, written again.
+func (s *Store) dropMirrored() error {
+	r, err := s.readRefs()
+	if err != nil {
+		return err
+	}
+	synced, err := s.loadSynced()
+	if err != nil {
+		return err
+	}
+	changes := map[string]string{}
+	for name := range r.local {
+		if _, known := synced[name]; !known {
+			changes[name] = ""
+		}
+	}
+	return s.updateRefs(RefPrefix, changes)
 }
 
 // FetchOnce fetches the metadata, and nothing else, from origin. It never asks

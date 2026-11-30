@@ -21,11 +21,13 @@ type Store struct {
 	gitDir string
 	// graphFile is the file the graph is kept in, or "" when that is a ref.
 	graphFile string
+	// enabled is whether it does anything.
+	enabled bool
 }
 
 // NewStore returns the store of the clone whose common git directory is gitDir.
 func NewStore(r *git.Runner, gitDir, graphFile string) *Store {
-	return &Store{git: r, gitDir: gitDir, graphFile: graphFile}
+	return &Store{git: r, gitDir: gitDir, graphFile: graphFile, enabled: Enabled(r)}
 }
 
 // refs is every ref the metadata is compared with, by branch name.
@@ -232,6 +234,9 @@ func gitReason(err error) string {
 // Metadata that cannot be written does not fail it: the notices say so, and
 // later commands try again.
 func (s *Store) Save(before, after *graph.Graph) (notices []string, err error) {
+	if !s.enabled {
+		return nil, nil
+	}
 	r, err := s.readRefs()
 	if err != nil {
 		return nil, err

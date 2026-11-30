@@ -16,6 +16,9 @@ import (
 // cannot push atomically), the branch is pushed alone and metaErr says why the
 // metadata was not.
 func (s *Store) PushBranch(name string, force bool) (metaErr, err error) {
+	if !s.enabled {
+		return nil, s.git.Push(name, force)
+	}
 	r, err := s.readRefs()
 	if err != nil {
 		return nil, err
@@ -222,6 +225,9 @@ type Failure struct {
 // branches taken out of their stack here. It returns the branches updated and
 // removed on origin. Branches in skip are left for another time.
 func (s *Store) PushPending(skip map[string]bool) (updated, removed []string, failures []Failure, err error) {
+	if !s.enabled {
+		return nil, nil, nil, nil
+	}
 	r, err := s.readRefs()
 	if err != nil {
 		return nil, nil, nil, err
@@ -293,6 +299,9 @@ func parentsFirst(local map[string]string, entries map[string]Entry) []string {
 // PushMetadata pushes a branch's metadata without the branch. The metadata has
 // to describe the branch as it is on origin.
 func (s *Store) PushMetadata(name string) error {
+	if !s.enabled {
+		return nil
+	}
 	r, err := s.readRefs()
 	if err != nil {
 		return err
@@ -371,6 +380,9 @@ func (s *Store) forget(names []string) error {
 // although origin has metadata for them: merged and deleted by someone without
 // st. It asks origin, because a clone need not track every branch.
 func (s *Store) Orphans(names []string) ([]string, error) {
+	if !s.enabled {
+		return nil, nil
+	}
 	r, err := s.readRefs()
 	if err != nil {
 		return nil, err
@@ -388,6 +400,9 @@ func (s *Store) Orphans(names []string) ([]string, error) {
 // that origin no longer has either, and that are here what they last were
 // there: whoever merged or deleted them had all that this clone has.
 func (s *Store) Retired(names []string) ([]string, error) {
+	if !s.enabled {
+		return nil, nil
+	}
 	r, err := s.readRefs()
 	if err != nil {
 		return nil, err

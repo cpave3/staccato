@@ -21,18 +21,13 @@ func syncCmd() *cobra.Command {
 		Short: "Fetch, drop merged branches, restack and push the stack",
 		Long: `Brings the stack up to date with the remote and publishes it:
 
-  1. fetches from origin, with the stacks other clones pushed, pruning remote
-     branches that were deleted
-  2. fast-forwards the trunk to origin's, and moves the branches of the current
-     lineage that another clone published and this one did not change
+  1. fetches from origin, pruning remote branches that were deleted
+  2. fast-forwards the trunk to origin's
   3. finds the branches whose pull request was merged, squash merges included,
      removes them from the stack and deletes them, and gives their children
-     the merged branch's parent. A branch merged elsewhere in a later version
-     than the one here leaves the stack, but is not deleted
+     the merged branch's parent
   4. restacks the current lineage onto the updated trunk
-  5. pushes the branches of the current lineage, with --force-with-lease, each
-     together with its place in the stack (its metadata ref), and removes the
-     metadata of branches that left their stack
+  5. pushes the branches of the current lineage, with --force-with-lease
 
 --down stops after step 4, so nothing is pushed. --dry-run fetches and then
 prints what steps 2, 3 and 5 would do, without doing them.
@@ -42,11 +37,19 @@ If the restack stops on a conflict, resolve it, run 'st continue', then run
 worktree is taken out of the stack but deleted only by a later sync.
 
 On the trunk the lineage is every stack, of which only the branches this clone
-has are restacked and pushed. The branches below those are created if needed.
+has are restacked and pushed.
 
-A branch that was changed both here and on origin is left as it is, and so are
-the branches stacked on it: st sync does not restack or push them, says so, and
-exits 1. A branch whose push is refused (by a hook, a protected branch,
+In a clone that publishes its stacks ('st graph publish') it also takes the
+stacks other clones pushed, moves the branches of the lineage that another clone
+changed and this one did not, and creates branches of the lineage that only
+origin has. Each branch is pushed together with its place in the stack (its
+metadata ref), and the metadata of branches that left their stack is removed. A
+branch merged elsewhere in a later version than the one here leaves the stack,
+but is not deleted. A branch that was changed both here and on origin is left as
+it is, and so are the branches stacked on it: st sync does not restack or push
+them, says so, and exits 1.
+
+A branch whose push is refused (by a hook, a protected branch,
 a lease that is out of date, or a proxy holding it for approval) does not stop
 the others from being pushed. After the summary, st sync prints a warning naming each
 such branch with git's reason, and then exits 1.

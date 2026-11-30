@@ -14,22 +14,23 @@ import (
 func graphCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "graph",
-		Short: "Store, share, move and repair the stack graph",
+		Short: "Store, publish, move and repair the stack graph",
 		Long: `The graph is st's record of which branch is stacked on which, with the commit
-each branch was last based on. It is kept in a file inside .git unless shared.
+each branch was last based on. It is kept in a file inside .git unless shared,
+and no other clone has it.
 
-Each branch's entry is also kept in a git ref of its own,
-refs/staccato/meta/<branch>, which 'st sync' pushes with the branch. Every
-clone fetches those refs, so it has the stacks built in the others; for a stack
-that has none, use 'st graph repair --from-prs'. 'st graph export' and
-'st graph import' carry a stack's graph to another clone in a file instead.`,
+'st graph publish' lets a clone publish its stacks and take those of others:
+'st sync' then pushes each branch's entry with the branch, and a fetch brings
+the entries other clones pushed. 'st graph export' and 'st graph import' carry
+a stack's graph to another clone in a file instead.`,
 		Example: `st graph which
-st graph share
+st graph publish
 st graph repair --dry-run`,
 	}
 	cmd.AddCommand(graphShareCmd())
 	cmd.AddCommand(graphLocalCmd())
 	cmd.AddCommand(graphWhichCmd())
+	cmd.AddCommand(graphPublishCmd())
 	cmd.AddCommand(graphRepairCmd())
 	cmd.AddCommand(graphExportCmd())
 	cmd.AddCommand(graphImportCmd())
@@ -43,8 +44,8 @@ func graphShareCmd() *cobra.Command {
 		Long: `Moves the graph from the local file (.git/stack/graph.json) into a git ref of
 your own under refs/staccato/graphs/, derived from your git user.email, and
 sets origin up to fetch refs/staccato/graphs/*. 'st sync' then pushes the graph
-with the branches. Stacks reach other clones without this too: see
-'st graph --help'.`,
+with the branches. To let everybody's clones have the stacks, use
+'st graph publish', which works with and without this.`,
 		Example: `st graph share`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_, gitRunner, _, _, err := getContext()
@@ -143,8 +144,10 @@ and stops fetching refs/staccato/graphs/*.`,
 			// Remove fetch refspec if remote exists
 			hasRemote, _ := sc.Git.HasRemote()
 			if hasRemote {
-				if sc.Git.HasFetchRefspec(graph.SharedGraphRefPrefix) {
-					sc.Git.RemoveFetchRefspec(stackmeta.GraphsRefspec)
+				for _, refspec := range []string{stackmeta.GraphsRefspec, stackmeta.LegacyRefspec} {
+					if sc.Git.HasFetchRefspec(refspec) {
+						sc.Git.RemoveFetchRefspec(refspec)
+					}
 				}
 			}
 
@@ -156,9 +159,10 @@ and stops fetching refs/staccato/graphs/*.`,
 
 func graphWhichCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:     "which",
-		Short:   "Show where the graph is stored",
-		Long:    `Prints 'Local' with the file's path, or 'Shared' with the git ref.`,
+		Use:   "which",
+		Short: "Show where the graph is stored",
+		Long: `Prints 'Local' with the file's path, or 'Shared' with the git ref, and on a
+second line whether the clone publishes its stacks (see 'st graph publish').`,
 		Example: `st graph which`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sc, err := loadStaccatoContext()
@@ -170,6 +174,11 @@ func graphWhichCmd() *cobra.Command {
 				fmt.Printf("Shared (%s)\n", sc.SharedRef())
 			} else {
 				fmt.Printf("Local (%s)\n", graph.DefaultGraphPath)
+			}
+			if stackmeta.Enabled(sc.Git) {
+				fmt.Println("Stacks are published to origin and taken from it")
+			} else {
+				fmt.Println("Stacks are not published to origin")
 			}
 			return nil
 		},

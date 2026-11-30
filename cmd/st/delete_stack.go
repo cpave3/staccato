@@ -17,9 +17,10 @@ func deleteStackCmd() *cobra.Command {
 		Use:   "delete-stack",
 		Short: "Take the whole current stack out of st",
 		Long: `Removes every branch of the current lineage from the stack and checks out the
-trunk. The git branches are kept unless --branches is given. The next 'st sync'
-takes the stack off origin, so that new clones do not have it; a clone that has
-the branches keeps them in its stack and is told.
+trunk. The git branches are kept unless --branches is given. If stacks are
+published ('st graph publish'), the next 'st sync' takes the stack off origin,
+so that new clones do not have it; a clone that has the branches keeps them in
+its stack and is told.
 
 With --branches, a stack that has branches which were never pushed is refused
 unless --force is given too. Cannot be run from the trunk.`,

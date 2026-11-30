@@ -24,6 +24,12 @@ type clone struct {
 // path and the trunk's name.
 func newRemote(t *testing.T) (string, string) {
 	t.Helper()
+	// Not the developer's, which 'st graph publish --global' would change.
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(global, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	seed, err := testutil.NewGitRepo()
 	if err != nil {
 		t.Fatalf("NewGitRepo: %v", err)
@@ -40,7 +46,16 @@ func newRemote(t *testing.T) (string, string) {
 	return bare, trunk
 }
 
+// cloneOf makes a clone that publishes its stacks, as 'st graph publish' sets.
 func cloneOf(t *testing.T, bare string, args ...string) *clone {
+	t.Helper()
+	c := localCloneOf(t, bare, args...)
+	c.git("config", "staccato.publish", "true")
+	return c
+}
+
+// localCloneOf makes a clone as git makes it.
+func localCloneOf(t *testing.T, bare string, args ...string) *clone {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "clone")
 	cmd := exec.Command("git", append(append([]string{"clone", "--quiet"}, args...), bare, dir)...)

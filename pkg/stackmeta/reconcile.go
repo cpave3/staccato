@@ -32,6 +32,9 @@ type pending struct {
 // for the others the local edit stays, and one that origin contradicts is
 // reported. It touches no branch.
 func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
+	if !s.enabled {
+		return &Report{}, nil
+	}
 	r, err := s.readRefs()
 	if err != nil {
 		return nil, err

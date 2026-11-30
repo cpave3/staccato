@@ -25,8 +25,9 @@ Check out a branch of the stack first, and finish or abort any rebase. Other
 stacks are not looked at. When a branch and its parent have diverged and the
 original fork point cannot be told, it refuses instead of guessing.
 
-With --from-prs it instead rebuilds stacks that st has no record of, such as
-those made before st pushed its metadata. It fetches, reads GitHub's open pull
+With --from-prs, in a clone that publishes its stacks ('st graph publish'), it
+instead rebuilds stacks that st has no record of, such as those pushed by a
+clone that does not publish. It fetches, reads GitHub's open pull
 requests, and wherever one is based on another's branch, records that chain
 and pushes the metadata, so that every clone gets it. A pull request that is
 not part of a chain, or comes from a fork, is left out. What is already

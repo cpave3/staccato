@@ -22,6 +22,9 @@ func repairFromPRs(out io.Writer, dryRun bool) error {
 	if err != nil {
 		return err
 	}
+	if !stackmeta.Enabled(sc.Git) {
+		return fmt.Errorf("this clone does not publish its stacks; to let it, run 'st graph publish'")
+	}
 	f, err := forge.Detect(sc.Git)
 	if err != nil {
 		return err

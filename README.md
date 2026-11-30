@@ -227,7 +227,7 @@ TUI commands require an interactive terminal (TTY). Use `st attach --auto` or `s
 
 - Think in branches, not commits
 - Each branch stores parent, base SHA, and head SHA
-- Metadata kept in a git ref per branch and pushed with it, so every clone has the stack
+- Stacks stay in the clone they were built in, or, if you turn it on, travel with their branches in a git ref per branch
 
 ### Deterministic Restacking
 
@@ -307,11 +307,22 @@ Hooks have a 30-second timeout.
 
 ## Configuration
 
-The graph is stored locally in `.git/stack/graph.json` (invisible to git). Each branch's place in its stack is also kept in a git ref that travels with the branch.
+The graph is stored locally in `.git/stack/graph.json` (invisible to git). It stays in that clone unless you turn on publishing.
 
-### How stacks travel between clones
+### Publishing stacks to other clones
 
-Nothing has to be exported or imported. Work in any clone, `st sync`, and fetch in the others:
+Off by default. Turn it on in each clone that should publish its stacks and take those of the others, or once for all your clones:
+
+```bash
+st graph publish            # this clone
+st graph publish --global   # all your clones, present and future
+st graph publish --off      # back to keeping stacks in the clone
+st graph which              # shows which it is
+```
+
+This sets `staccato.publish` in the git configuration; a clone's own value counts for more than the global one. A clone without it has no metadata refs, no extra fetch refspec and fetches nothing by itself, and other clones never see its stacks or change its branches.
+
+Where it is on, nothing has to be exported or imported. Work in any clone, `st sync`, and fetch in the others:
 
 ```bash
 st sync                     # where the stack was built: pushes branches and metadata
@@ -321,11 +332,11 @@ git checkout feature/ui     # carry on: st sync, st restack, st append …
 
 - **Metadata refs.** `refs/staccato/meta/<branch>` points at a small JSON blob for each stacked branch. One ref per branch means that clones editing different stacks never overwrite each other.
 - **Push.** `st sync` and `st pr make` push a branch and its metadata atomically. Metadata that changed on its own (a reparent, a detach) is pushed alone by `st sync`. A branch's metadata goes out only once that of the branches below it is on origin; until then `st sync` says which one is missing. If the remote takes branches but refuses the metadata, the branch is pushed anyway, and `st sync` warns and exits 1.
-- **Fetch.** The first time `st` runs in a clone it adds the fetch refspec `+refs/staccato/meta/*:refs/staccato-remote/origin/*` to `origin`, says so, and fetches the metadata once (without ever asking for a password). From then on `git fetch` and `st sync` bring it.
+- **Fetch.** The first time `st` runs in a clone with publishing on it adds the fetch refspec `+refs/staccato/meta/*:refs/staccato-remote/origin/*` to `origin`, says so, and fetches the metadata once (without ever asking for a password). From then on `git fetch` and `st sync` bring it.
 - **Merge.** Fetched metadata is applied to the branches you have not changed. An edit of yours that is not pushed yet stays, and st reports a fetched one that contradicts it; `st sync` then pushes yours.
 - **Branches.** A branch that exists only on origin is shown in the stack. The ones in the stack you are on are created when a command needs them. `st sync` and `st restack` move a branch to what another clone published if you have no work of your own on it; a branch changed on both sides is reported, and `st sync` neither restacks nor pushes it or the branches stacked on it. On the trunk, `st sync` works only on the branches you have, and creates the ones below them.
-- **Clean-up.** When a branch is merged, deleted or detached, `st sync` removes its metadata here and on origin. Other clones drop a merged branch at their next `st sync`. A branch that was only detached elsewhere stays in the stack of a clone that has it; `st sync` says so, and `st detach` follows. Restacking it there does not put it back; stacking a new branch on it does, so that other clones can place that branch, and the clone that detached it is told. A branch that is gone from origin, branch and metadata, and has no work of this clone's own leaves the stack here too, even if it was amended before the merge so that the trunk does not show it; its local branch is kept. A detach or delete by an earlier `st` counts like any other.
-- **Existing stacks.** They keep working, and need no step of yours: the first `st` command writes the metadata of the graph a clone already has, in local and shared mode alike, and the next `st sync` pushes it. Metadata that cannot be written never stops a command; it is reported and tried again by the next one.
+- **Clean-up.** When a branch is merged, deleted or detached, `st sync` removes its metadata here and on origin. Other clones drop a merged branch at their next `st sync`. A branch that was only detached elsewhere stays in the stack of a clone that has it; `st sync` says so, and `st detach` follows. Restacking it there does not put it back; stacking a new branch on it does, so that other clones can place that branch, and the clone that detached it is told. A branch that is gone from origin, branch and metadata, and has no work of this clone's own leaves the stack here too, even if it was amended before the merge so that the trunk does not show it; its local branch is kept. A detach or delete by an earlier `st`, or while publishing was off, counts like any other.
+- **Existing stacks.** They stay where they are until you turn publishing on. `st graph publish` then writes the metadata of the graph the clone already has, in local and shared mode alike, and the next `st sync` pushes it. Turned off and on again, what was changed meanwhile is published too. `--off` leaves what is on origin as it is. Metadata that cannot be written never stops a command; it is reported and tried again by the next one.
 - **Repair.** For stacks whose metadata was never pushed, `st graph repair --from-prs` rebuilds it from GitHub's open pull requests (each one based on another's branch), and pushes it. `--dry-run` shows what it would record.
 
 The metadata document:
@@ -338,7 +349,7 @@ A document with a higher `format` than st knows is reported and left alone. Unkn
 
 ### Shared Mode
 
-The whole graph can also be kept in a git ref of your own (`refs/staccato/graphs/<id>`) instead of the local file. Stacks travel between clones without it:
+The whole graph can also be kept in a git ref of your own (`refs/staccato/graphs/<id>`) instead of the local file. Only your own clones that fetch that ref use it, and it works with publishing on or off:
 
 ```bash
 st graph share    # Move local graph to a shared git ref
@@ -354,7 +365,7 @@ In shared mode:
 
 ### Moving a stack in a file
 
-Use this where the metadata refs cannot be pushed or fetched. `st graph export` writes the current stack's graph (or `--all`) as a JSON document, after checking each branch is pushed. `st graph import <file>` in another clone fetches those branches and merges the document into that clone's graph branch by branch: a missing branch is created, one that is behind is fast-forwarded, and one with local commits the document lacks is left alone and reported. `--dry-run` shows what it would do. See `st graph import --help` for every outcome.
+Use this without publishing, or where the metadata refs cannot be pushed or fetched. `st graph export` writes the current stack's graph (or `--all`) as a JSON document, after checking each branch is pushed. `st graph import <file>` in another clone fetches those branches and merges the document into that clone's graph branch by branch: a missing branch is created, one that is behind is fast-forwarded, and one with local commits the document lacks is left alone and reported. `--dry-run` shows what it would do. See `st graph import --help` for every outcome.
 
 ```bash
 st sync && st graph export --output stack.json    # where the stack was built

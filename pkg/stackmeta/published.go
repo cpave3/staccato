@@ -20,6 +20,9 @@ type Blocked struct {
 // and returned as blocked. A branch this clone rewrote on top of what origin
 // has is neither: it is the newer one.
 func (s *Store) TakePublished(names []string) (updated []string, blocked []Blocked, err error) {
+	if !s.enabled {
+		return nil, nil, nil
+	}
 	r, err := s.readRefs()
 	if err != nil {
 		return nil, nil, err

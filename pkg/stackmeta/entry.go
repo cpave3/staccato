@@ -34,9 +34,9 @@ const (
 	Refspec = "+" + RefPrefix + "*:" + TrackingPrefix + "*"
 	// GraphsRefspec fetches the per-user graphs of 'st graph share'.
 	GraphsRefspec = "+" + graph.SharedGraphRefPrefix + "*:" + graph.SharedGraphRefPrefix + "*"
-	// legacyRefspec is what 'st graph share' used to configure. It would fetch
+	// LegacyRefspec is what 'st graph share' used to configure. It would fetch
 	// origin's metadata over this clone's own, and prune what is not pushed.
-	legacyRefspec = "+refs/staccato/*:refs/staccato/*"
+	LegacyRefspec = "+refs/staccato/*:refs/staccato/*"
 
 	remote = "origin"
 	// maxBlob is far above any metadata document; a larger blob is not one.

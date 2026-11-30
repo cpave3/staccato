@@ -249,8 +249,7 @@ the branches. Every command accepts ` + "`--help`" + `.
 - **Tip**: the top branch of a stack, the one with no children.
 - **Restack**: rebase each branch onto its parent.
 - **Graph**: st's record of the stack, in ` + "`.git/stack/graph.json`" + ` unless shared.
-  Each branch's entry is also a git ref (` + "`refs/staccato/meta/<branch>`" + `) that
-  is pushed with the branch.
+  It stays in the clone, unless the clone publishes its stacks.
 
 ## Build a stack
 
@@ -318,11 +317,30 @@ A branch the remote refuses (a protected branch, a push held for approval)
 is named with git's reason after the others are pushed, and ` + "`st sync`" + ` then
 exits 1. ` + "`st sync --json`" + ` lists such branches under ` + "`failed_pushes`" + `.
 
-## Carry on in another clone
+## Move a stack to another clone
 
-A stack travels with its branches. ` + "`st sync`" + ` and ` + "`st pr make`" + ` push each branch
-together with its place in the stack, so after a fetch every other clone knows
-the stack, and a new clone knows it from its first ` + "`st`" + ` command:
+The graph lives in one clone. To carry on with a stack elsewhere, such as on
+the person's machine after an agent built it on another, push it and export
+its graph, then import the document in the other clone:
+
+` + "```bash" + `
+st sync
+st graph export --output stack.json
+st graph import stack.json
+` + "```" + `
+
+The import fetches the branches, creates the missing ones, fast-forwards
+those that are behind, and leaves alone any branch with local commits the
+document lacks, reporting it as a conflict. It exits 1 when any branch was
+not merged.
+
+## Clones that publish their stacks
+
+` + "`st graph publish`" + `, off by default and the person's choice, lets a clone
+publish its stacks and take those of others; ` + "`st graph which`" + ` says whether it
+does. There ` + "`st sync`" + ` and ` + "`st pr make`" + ` push each branch together with its place
+in the stack, so no export is needed: after a fetch every other such clone
+knows the stack.
 
 ` + "```bash" + `
 git fetch
@@ -340,7 +358,6 @@ which is told.
 
 For a stack pushed without its metadata, such as one made before st did this,
 ` + "`st graph repair --from-prs`" + ` rebuilds it from the open pull requests.
-` + "`st graph export`" + ` and ` + "`st graph import`" + ` carry a stack in a file instead.
 
 ## More
 

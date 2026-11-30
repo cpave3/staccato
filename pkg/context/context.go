@@ -108,8 +108,9 @@ func resolveSharedRef(gitRunner *git.Runner) string {
 }
 
 // Load discovers the git root (starting from repoPath, or cwd if empty),
-// loads the stack graph from either the shared ref or local file, and brings
-// it together with the stacks fetched from origin (see pkg/stackmeta).
+// loads the stack graph from either the shared ref or local file, and, if the
+// clone publishes its stacks, brings it together with those fetched from origin
+// (see pkg/stackmeta).
 func Load(repoPath string) (*StaccatoContext, error) {
 	gitRunner := git.NewRunner(repoPath)
 	root, err := gitRunner.Run("rev-parse", "--show-toplevel")
@@ -250,7 +251,8 @@ func (sc *StaccatoContext) stored() (*graph.Graph, error) {
 }
 
 // Save persists the graph to either the shared ref or local file, and the
-// metadata of every branch whose place in its stack changed to its ref.
+// metadata of every branch whose place in its stack changed to its ref, if the
+// clone publishes its stacks.
 func (sc *StaccatoContext) Save() error {
 	before, err := sc.stored()
 	if err != nil {
@@ -287,13 +289,17 @@ func (sc *StaccatoContext) write() error {
 }
 
 // EnsureLocal creates the named branches that this clone knows only from
-// origin, each tracking its remote branch, and returns the ones it created.
+// origin, each tracking its remote branch, and returns the ones it created. In
+// a clone that does not take other clones' stacks it creates none.
 func (sc *StaccatoContext) EnsureLocal(names []string) ([]string, error) {
 	return EnsureLocal(sc.Graph, sc.Git, names)
 }
 
 // EnsureLocal is StaccatoContext.EnsureLocal for callers without a context.
 func EnsureLocal(g *graph.Graph, r *git.Runner, names []string) ([]string, error) {
+	if !stackmeta.Enabled(r) {
+		return nil, nil
+	}
 	var created []string
 	for _, name := range names {
 		if r.LocalBranchExists(name) || !r.RemoteBranchExists(name) || leftover(g, r, name) {

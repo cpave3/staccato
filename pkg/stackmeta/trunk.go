@@ -3,6 +3,9 @@ package stackmeta
 // Trunk picks the root of a clone that has no graph yet: current, unless the
 // stacks on origin stand on another branch and none on current.
 func (s *Store) Trunk(current string) (string, error) {
+	if !s.enabled {
+		return current, nil
+	}
 	r, err := s.readRefs()
 	if err != nil {
 		return "", err
