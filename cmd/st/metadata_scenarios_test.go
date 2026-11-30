@@ -1,8 +1,12 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cpave3/staccato/pkg/graph"
 )
 
 // ---------------------------------------------------------------------------
@@ -219,4 +223,252 @@ func TestReconcilingByAMergeWithConflictsIsRemembered(t *testing.T) {
 	if got := b.git("show", "origin/f1:f1.txt"); got != "from both" {
 		t.Errorf("f1.txt on the remote = %q", got)
 	}
+}
+
+func TestRestackDoesNotBringBackAMergedBranch(t *testing.T) {
+	bare, trunk := newRemote(t)
+	c := cloneOf(t, bare)
+	c.git("checkout", "--quiet", "-b", "old")
+	c.commit("old.txt", "old")
+	c.git("push", "--quiet", "origin", "old")
+	c.git("checkout", "--quiet", "-b", "child")
+	c.commit("child.txt", "child")
+	// An earlier st's graph, whose 'old' was merged and deleted long ago. Only
+	// the tracking ref is left of it.
+	c.localGraph(trunk, "old<"+trunk, "child<old")
+	mergeOnRemote(t, bare, trunk, "old")
+	c.git("fetch", "--quiet", "origin", trunk)
+	c.git("branch", "--quiet", "-D", "old")
+
+	out, err := c.try("restack")
+
+	if err == nil {
+		t.Errorf("restack succeeded without the branch below:\n%s", out)
+	}
+	assertContains(t, out, "'old' is not in this clone")
+	if got := c.git("for-each-ref", "refs/heads/old"); got != "" {
+		t.Errorf("restack recreated the merged branch: %s", got)
+	}
+	// What the message says to do works.
+	c.st("detach", "old")
+	c.st("sync")
+	c.wantParents(map[string]string{"child": trunk})
+	if c.onRemote("old") != "" {
+		t.Error("the merged branch is back on the remote")
+	}
+}
+
+// squashOnRemote merges branch into trunk as one new commit and deletes it, as
+// GitHub's squash merge does.
+func squashOnRemote(t *testing.T, bare, trunk, branch string) {
+	t.Helper()
+	m := cloneOf(t, bare)
+	m.git("merge", "--quiet", "--squash", "origin/"+branch)
+	m.git("commit", "--quiet", "-m", "squash "+branch)
+	m.git("push", "--quiet", "origin", trunk, ":"+branch)
+}
+
+func TestABranchAmendedElsewhereAndMergedLeavesAnIdleClone(t *testing.T) {
+	for _, on := range []string{"f1", "f2", "f3", "trunk"} {
+		a, b, bare, trunk := pair(t, "f1", "f2", "f3")
+		squashOnRemote(t, bare, trunk, "f1")
+		a.git("checkout", "--quiet", "f3")
+		a.st("sync")
+		a.git("checkout", "--quiet", "f2")
+		a.commit("f2.txt", "f2 as reviewed")
+		a.git("checkout", "--quiet", "f3")
+		a.st("sync")
+		squashOnRemote(t, bare, trunk, "f2")
+		a.st("sync")
+		published := a.onRemote("f3")
+
+		at := on
+		if on == "trunk" {
+			at = trunk
+		}
+		b.git("checkout", "--quiet", at)
+		out := b.st("sync")
+
+		assertContains(t, out, "'f2' was merged or deleted on origin")
+		b.wantParents(map[string]string{"f3": trunk})
+		b.git("checkout", "--quiet", trunk)
+		b.st("sync")
+		b.wantParents(map[string]string{"f3": trunk})
+		if got := b.onRemote("f3"); got != published {
+			t.Errorf("on %s: f3 on the remote is %s, want A's %s", on, got, published)
+		}
+		for _, gone := range []string{"f1", "f2"} {
+			if b.onRemote(gone) != "" {
+				t.Errorf("on %s: the merged %s is back on the remote", on, gone)
+			}
+			if got := b.git("for-each-ref", "refs/staccato/meta/"+gone); got != "" {
+				t.Errorf("on %s: %s's metadata is still here: %s", on, gone, got)
+			}
+		}
+		// Its commits are not st's to delete.
+		b.git("rev-parse", "--verify", "refs/heads/f2")
+	}
+}
+
+func TestABranchMergedElsewhereWithUnpublishedWorkStays(t *testing.T) {
+	a, b, bare, trunk := pair(t, "f1", "f2")
+	b.git("checkout", "--quiet", "f1")
+	b.commit("mine.txt", "mine")
+	squashOnRemote(t, bare, trunk, "f1")
+	a.st("sync")
+
+	b.git("checkout", "--quiet", "f2")
+	for range 2 {
+		assertContains(t, b.st("sync"), "'f1' was taken out of its stack in another clone")
+	}
+	if _, in := b.parents()["f1"]; !in {
+		t.Error("f1 has work of B's own, but was taken out of its stack")
+	}
+}
+
+// earlierSt rewrites the clone's graph.json the way an earlier st's command
+// would, which knows nothing of metadata.
+func (c *clone) earlierSt(edit func(branches map[string]*graph.Branch)) {
+	c.t.Helper()
+	path := filepath.Join(c.dir, ".git", "stack", "graph.json")
+	g, err := graph.LoadGraph(path)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	edit(g.Branches)
+	if err := g.Save(path); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func TestADetachByAnEarlierStIsPublished(t *testing.T) {
+	a, b, _, trunk := pair(t, "f1", "f2", "f3")
+	b.st("log")
+	b.earlierSt(func(branches map[string]*graph.Branch) {
+		delete(branches, "f1")
+		branches["f2"].Parent = trunk
+	})
+
+	assertContains(t, b.st("log"), "'f1' was taken out of its stack by an earlier st")
+	want := map[string]string{"f2": trunk, "f3": "f2"}
+	b.wantParents(want)
+	b.st("sync")
+	b.st("log")
+	b.wantParents(want)
+	if _, still := b.remoteMeta()["f1"]; still {
+		t.Error("f1's metadata is still on the remote")
+	}
+	// A has f1, so there it stays in the stack.
+	a.st("sync")
+	a.wantParents(map[string]string{"f1": trunk, "f2": trunk, "f3": "f2"})
+}
+
+func TestALostGraphFileIsNotADetach(t *testing.T) {
+	a, _, _, trunk := pair(t, "f1", "f2")
+	want := map[string]string{"f1": trunk, "f2": "f1"}
+	a.git("checkout", "--quiet", trunk)
+	a.st("log")
+	for _, content := range []string{"", `{"version":1,"root`} { // as while it is being written
+		a.graphFile(content)
+		a.st("log")
+		a.wantParents(want)
+	}
+	if err := os.Remove(filepath.Join(a.dir, ".git", "stack", "graph.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	a.st("log")
+
+	a.wantParents(want)
+	// Nor is a branch st was stopped in the middle of adding.
+	a.st("new", "f9")
+	a.earlierSt(func(branches map[string]*graph.Branch) { delete(branches, "f9") })
+	a.st("log")
+	a.wantParents(map[string]string{"f1": trunk, "f2": "f1", "f9": trunk})
+}
+
+func TestADetachIsNotUndoneByACloneThatOnlyRestacked(t *testing.T) {
+	a, b, bare, trunk := pair(t, "f1", "f2", "f3")
+	a.st("detach", "f2")
+	a.st("sync")
+	// B restacks before it hears of it, which changes f3's base but not its place.
+	b.git("checkout", "--quiet", "f2")
+	b.commit("from-b.txt", "b")
+	b.git("checkout", "--quiet", "f3")
+	b.st("restack")
+	b.st("sync")
+
+	if _, back := b.remoteMeta()["f2"]; back {
+		t.Error("B's sync put the detached f2 back")
+	}
+	a.git("checkout", "--quiet", trunk)
+	a.st("sync")
+	a.wantParents(map[string]string{"f1": trunk, "f3": "f1"})
+	cloneOf(t, bare).wantParents(map[string]string{"f1": trunk, "f3": "f1"})
+}
+
+func TestADetachIsNotUndoneByAnEarlierStsDetachBelowIt(t *testing.T) {
+	a, b, _, trunk := pair(t, "f1", "f2", "f3")
+	a.st("detach", "f2")
+	a.st("sync")
+	b.git("checkout", "--quiet", "f3")
+	b.st("sync")
+	b.st("log")
+	b.earlierSt(func(branches map[string]*graph.Branch) {
+		delete(branches, "f1")
+		branches["f2"].Parent = trunk
+		branches["f3"].Parent = trunk
+	})
+	b.git("checkout", "--quiet", trunk)
+	b.st("sync")
+
+	if _, back := b.remoteMeta()["f2"]; back {
+		t.Error("B's sync put the detached f2 back")
+	}
+}
+
+func TestADetachedBranchThatComesBackIsAnnounced(t *testing.T) {
+	a, b, _, trunk := pair(t, "f1")
+	a.st("detach", "f1")
+	a.git("checkout", "--quiet", trunk)
+	a.st("sync")
+	a.st("log")
+	b.st("sync")
+	b.st("append", "f2")
+	b.commit("f2.txt", "f2")
+	b.st("sync")
+
+	out := a.st("sync")
+
+	assertContains(t, out, "'f1' is back in the stack, on '"+trunk+"'")
+	a.wantParents(map[string]string{"f1": trunk, "f2": "f1"})
+	if out := a.st("sync"); strings.Contains(out, "is back") {
+		t.Errorf("announced twice:\n%s", out)
+	}
+}
+
+func TestSyncSaysWhyABranchIsBlockedWhenTheRestackFailsToo(t *testing.T) {
+	a, b, _, _ := pair(t, "f1", "f2")
+	a.commit("more.txt", "more")
+	a.st("sync")
+	b.git("checkout", "--quiet", "f2")
+	b.write("f1.txt", "uncommitted, in a file f1 has too")
+
+	out, err := b.try("sync")
+
+	if err == nil {
+		t.Errorf("sync exited 0:\n%s", out)
+	}
+	assertContains(t, out, "origin has a newer f2, but it is checked out with uncommitted changes")
+	if strings.Contains(out, "Sync complete") {
+		t.Errorf("a failed sync says it is complete:\n%s", out)
+	}
+	if got := b.git("rev-parse", "--abbrev-ref", "HEAD"); got != "f2" {
+		t.Errorf("sync left HEAD on %s", got)
+	}
+	if got := b.git("diff", "--name-only"); got != "f1.txt" {
+		t.Errorf("uncommitted changes = %q, want f1.txt", got)
+	}
+	out, _ = b.try("sync", "--json")
+	assertContains(t, out, `"branch": "f2"`)
 }

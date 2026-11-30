@@ -220,8 +220,8 @@ func printNotices(sc *stcontext.StaccatoContext) {
 
 // ensureLocal creates the branches a command is about to work on that this
 // clone knows only from origin.
-func ensureLocal(gitRunner *git.Runner, printer *output.Printer, names []string) error {
-	created, err := stcontext.EnsureLocal(gitRunner, names)
+func ensureLocal(g *graph.Graph, gitRunner *git.Runner, printer *output.Printer, names []string) error {
+	created, err := stcontext.EnsureLocal(g, gitRunner, names)
 	for _, name := range created {
 		printer.Info("Created %s from origin", name)
 	}

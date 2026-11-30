@@ -33,7 +33,7 @@ st stat --include-uncommitted`,
 				return fmt.Errorf("branch %q has no stack parent", current)
 			}
 
-			if err := ensureLocal(gitRunner, printer, []string{branch.Parent}); err != nil {
+			if err := ensureLocal(g, gitRunner, printer, []string{branch.Parent}); err != nil {
 				return err
 			}
 

@@ -19,11 +19,13 @@ import (
 type Store struct {
 	git    *git.Runner
 	gitDir string
+	// graphFile is the file the graph is kept in, or "" when that is a ref.
+	graphFile string
 }
 
 // NewStore returns the store of the clone whose common git directory is gitDir.
-func NewStore(r *git.Runner, gitDir string) *Store {
-	return &Store{git: r, gitDir: gitDir}
+func NewStore(r *git.Runner, gitDir, graphFile string) *Store {
+	return &Store{git: r, gitDir: gitDir, graphFile: graphFile}
 }
 
 // refs is every ref the metadata is compared with, by branch name.
@@ -311,6 +313,14 @@ type agreed struct {
 	// Pending is the blob the local ref should have but could not be given, or
 	// pendingRemoval.
 	Pending string `json:"pending,omitempty"`
+	// Parent is the parent in Meta, which may no longer be there to read.
+	Parent string `json:"parent,omitempty"`
+	// Stacked is set while the graph file has the branch. An earlier st changes
+	// the file alone, so a branch missing from it was taken out by one.
+	Stacked bool `json:"stacked,omitempty"`
+	// Detached is set once the branch was taken out of its stack here, and on
+	// origin.
+	Detached bool `json:"detached,omitempty"`
 }
 
 const pendingRemoval = "-"

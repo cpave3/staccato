@@ -65,7 +65,7 @@ st move --onto feature/api`,
 				}
 			}
 
-			if err := ensureLocal(gitRunner, printer, append([]string{onto}, descendants...)); err != nil {
+			if err := ensureLocal(g, gitRunner, printer, append([]string{onto}, descendants...)); err != nil {
 				return err
 			}
 

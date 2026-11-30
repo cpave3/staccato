@@ -35,6 +35,7 @@ type Result struct {
 	ConflictsAt              string
 	UpdatedBranches          []string // moved to what another clone published
 	TakenOut                 []string // taken out of their stack in another clone
+	Retired                  []string // gone from origin with nothing of this clone's in them
 	PrunedMetadata           []string // branches whose metadata was removed from origin
 	Notices                  []string
 	StashedFromBranch        string // non-empty if we stashed uncommitted changes from a merged branch
@@ -225,9 +226,28 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 		}
 	}
 
-	// Detached or deleted in another clone, but not merged: this clone has the
-	// branch, so taking it out of the stack here is the user's decision.
+	// Another clone removed the metadata, and the merge is not to be seen in the
+	// trunk: the branch was amended before it, or not merged but detached.
+	var gone []string
 	for _, branch := range report.Gone {
+		if _, tracked := g.GetBranch(branch); tracked {
+			gone = append(gone, branch)
+		}
+	}
+	// Without the branch on origin, and with nothing here that was not
+	// published, there is nothing left to stack.
+	retired, err := sc.Meta().Retired(gone)
+	if err != nil {
+		return result, fmt.Errorf("failed to look for branches deleted on origin: %w", err)
+	}
+	result.Retired = retired
+	for _, branch := range retired {
+		b, _ := g.GetBranch(branch)
+		g.ReparentChildren(branch, b.Parent)
+		g.RemoveBranch(branch)
+	}
+	// Otherwise taking it out of the stack here is the user's decision.
+	for _, branch := range gone {
 		if _, tracked := g.GetBranch(branch); tracked {
 			result.TakenOut = append(result.TakenOut, branch)
 		}
@@ -245,7 +265,7 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 	}
 
 	// 5. Save graph if branches were removed
-	if len(merged)+len(orphans) > 0 {
+	if len(merged)+len(retired)+len(orphans) > 0 {
 		if err := sc.Save(); err != nil {
 			return nil, fmt.Errorf("failed to save graph: %w", err)
 		}
@@ -270,6 +290,10 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 		}
 		lineage = append(lineage, branch)
 	}
+	// Told whatever becomes of the restack, which may fail for the same reason.
+	for _, b := range blocked {
+		result.FailedPushes = append(result.FailedPushes, FailedPush{Branch: b.Branch, Reason: b.Reason})
+	}
 	if len(lineage) > 1 { // more than just root
 		backupMgr := backup.NewManager(gitRunner, sc.RepoPath)
 		engine := restack.NewEngine(gitRunner, backupMgr)
@@ -285,6 +309,8 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 				sc.Save()
 				return result, fmt.Errorf("conflict during restack at '%s' — resolve the conflicts and run 'st continue'", restackResult.ConflictsAt)
 			}
+			// Nothing to resolve here, so nothing to stay for.
+			gitRunner.CheckoutBranch(originalBranch)
 			return result, fmt.Errorf("restack failed: %w", err)
 		}
 		result.RestackedCount = len(restackResult.Completed)
@@ -293,14 +319,11 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 
 	// 7. Push remaining branches, each with its metadata, then the metadata
 	// that changed without a branch to push.
-	for _, b := range blocked {
-		result.FailedPushes = append(result.FailedPushes, FailedPush{Branch: b.Branch, Reason: b.Reason})
-	}
 	if !opts.DownOnly {
 		// Only what was compared with origin above: a lineage that widened since,
 		// to the trunk's, would bring in branches that may be outdated.
 		left := map[string]bool{}
-		for _, branch := range merged {
+		for _, branch := range append(merged, retired...) {
 			left[branch] = true
 		}
 		var toPush []string

@@ -59,6 +59,43 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 		synced[name] = a
 	}
 
+	// Only the graph file tells of an earlier st: a shared graph may be the one
+	// of another machine, and a file that is missing or unreadable says nothing.
+	var file *graph.Graph
+	if s.graphFile != "" {
+		if f, err := graph.LoadGraph(s.graphFile); err == nil {
+			file = f
+		}
+	}
+	onFile := file != nil
+	for _, name := range sortedKeys(r.local) {
+		if _, in := g.Branches[name]; in || !onFile || !synced[name].Stacked || synced[name].Pending != "" {
+			continue
+		}
+		if _, in := file.Branches[name]; in {
+			continue
+		}
+		if r.fetched[name] != "" {
+			report.Notices = append(report.Notices, fmt.Sprintf("'%s' was taken out of its stack by an earlier st; 'st sync' will take it out on origin too", name))
+			if a := synced[name]; a.Meta == "" {
+				a.Meta = r.fetched[name]
+				synced[name] = a
+			}
+		}
+		setLocal(name, "")
+	}
+	for name := range synced {
+		if _, in := g.Branches[name]; !in || !onFile {
+			a := synced[name]
+			a.Stacked = false
+			synced[name] = a
+		}
+	}
+	var stacked []string
+	if onFile {
+		stacked = sortedKeys(g.Branches)
+	}
+
 	// The graph of an earlier st, or of an import, has no metadata yet.
 	for _, name := range sortedKeys(g.Branches) {
 		if r.local[name] != "" || r.branchless(name) {
@@ -87,6 +124,11 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 		oid, err := s.hash(b, g.Root)
 		if err != nil {
 			return nil, err
+		}
+		if a := synced[name]; behindOrigin(r.local[name], r.fetched[name], a) && leftStack(e.Parent, g) {
+			// Its parent left the stack: no decision about this one.
+			a.Meta = oid
+			synced[name] = a
 		}
 		setLocal(name, oid)
 		entries[oid] = Entry{Format: Format, Parent: b.Parent, Base: b.BaseSHA, Trunk: g.Root}
@@ -119,7 +161,12 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 		}
 		switch {
 		case local == fetched && local == "":
+			// Remembered, should another clone put it back.
+			detached := synced[name].Detached && !inGraph && r.tip(name) != ""
 			delete(synced, name)
+			if detached {
+				synced[name] = agreed{Detached: true}
+			}
 		case local == fetched:
 			setMeta(name, local)
 			if !inGraph {
@@ -162,6 +209,9 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 				want(fetched, true)
 			case badMine:
 				// Nothing to compare: what is here stays.
+			case base != "" && synced[name].Parent == mine.Parent && mine.Parent != theirs.Parent:
+				// Only restacked here, but moved there.
+				want(fetched, true)
 			case mine.Parent == theirs.Parent && mine.Trunk == theirs.Trunk:
 				// The same stack, restacked on both sides. Origin's base goes
 				// with origin's commits.
@@ -192,6 +242,9 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 			setMeta(name, p.oid)
 		}
 		report.Changed = report.Changed || moved[name]
+		if a := synced[name]; a.Detached && p.fetched {
+			report.Notices = append(report.Notices, fmt.Sprintf("'%s' is back in the stack, on '%s': it was taken out here, and another clone has published it again (to take it out: st detach %s)", name, p.entry.Parent, name))
+		}
 	}
 
 	for _, name := range gone {
@@ -226,6 +279,23 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 			a.Head = tip
 			synced[name] = a
 		}
+	}
+
+	for _, name := range stacked {
+		a := synced[name]
+		a.Stacked = true
+		synced[name] = a
+	}
+	for name, a := range synced {
+		if _, in := g.Branches[name]; in {
+			a.Detached = false
+		}
+		if e, ok := entries[a.Meta]; ok {
+			a.Parent = e.Parent
+		} else if a.Meta == "" {
+			a.Parent = ""
+		}
+		synced[name] = a
 	}
 
 	report.Notices = append(report.Notices, s.writeLocal(changes, synced)...)

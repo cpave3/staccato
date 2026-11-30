@@ -30,7 +30,11 @@ type StaccatoContext struct {
 
 // Meta returns the store of the per-branch metadata refs.
 func (sc *StaccatoContext) Meta() *stackmeta.Store {
-	return stackmeta.NewStore(sc.Git, sc.gitDir)
+	graphFile := sc.localPath()
+	if sc.IsShared() {
+		graphFile = ""
+	}
+	return stackmeta.NewStore(sc.Git, sc.gitDir, graphFile)
 }
 
 // GitDir returns the common git directory used for local graph storage.
@@ -285,14 +289,14 @@ func (sc *StaccatoContext) write() error {
 // EnsureLocal creates the named branches that this clone knows only from
 // origin, each tracking its remote branch, and returns the ones it created.
 func (sc *StaccatoContext) EnsureLocal(names []string) ([]string, error) {
-	return EnsureLocal(sc.Git, names)
+	return EnsureLocal(sc.Graph, sc.Git, names)
 }
 
 // EnsureLocal is StaccatoContext.EnsureLocal for callers without a context.
-func EnsureLocal(r *git.Runner, names []string) ([]string, error) {
+func EnsureLocal(g *graph.Graph, r *git.Runner, names []string) ([]string, error) {
 	var created []string
 	for _, name := range names {
-		if r.LocalBranchExists(name) || !r.RemoteBranchExists(name) {
+		if r.LocalBranchExists(name) || !r.RemoteBranchExists(name) || leftover(g, r, name) {
 			continue
 		}
 		if _, err := r.Run("branch", "--track", name, "refs/remotes/origin/"+name); err != nil {
@@ -301,4 +305,26 @@ func EnsureLocal(r *git.Runner, names []string) ([]string, error) {
 		created = append(created, name)
 	}
 	return created, nil
+}
+
+// leftover reports that all there is of a branch is a tracking ref from before
+// it was merged: origin has no metadata for it, and the trunk has its changes.
+func leftover(g *graph.Graph, r *git.Runner, name string) bool {
+	if r.RefExists(stackmeta.TrackingPrefix + name) {
+		return false
+	}
+	ref := "refs/remotes/origin/" + name
+	tip, err := r.GetCommitSHA(ref)
+	if b, ok := g.GetBranch(name); err != nil || ok && b.BaseSHA == tip {
+		return false // it has no commits to have been merged
+	}
+	trunk := g.Root
+	if r.RemoteBranchExists(trunk) {
+		trunk = "refs/remotes/origin/" + trunk
+	}
+	if merged, err := r.IsAncestor(ref, trunk); err == nil && merged {
+		return true
+	}
+	merged, err := r.MergeAddsNoChanges(trunk, ref)
+	return err == nil && merged
 }

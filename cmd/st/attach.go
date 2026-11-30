@@ -482,7 +482,7 @@ func attachWithParent(g *graph.Graph, gitRunner *git.Runner, repoPath string, at
 		downstreamBranches := restack.GetDownstreamBranches(g, branchToAttach)
 		affectedBranches := append([]string{branchToAttach}, downstreamBranches...)
 
-		if err := ensureLocal(gitRunner, printer, append([]string{parent}, affectedBranches...)); err != nil {
+		if err := ensureLocal(g, gitRunner, printer, append([]string{parent}, affectedBranches...)); err != nil {
 			return err
 		}
 
@@ -537,7 +537,7 @@ func attachWithParent(g *graph.Graph, gitRunner *git.Runner, repoPath string, at
 		return nil
 	}
 
-	if err := ensureLocal(gitRunner, printer, []string{parent}); err != nil {
+	if err := ensureLocal(g, gitRunner, printer, []string{parent}); err != nil {
 		return err
 	}
 

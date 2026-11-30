@@ -72,7 +72,7 @@ st restack --to-current`,
 			// Get only the current lineage (not all branches under root)
 			lineageBranches := restack.GetLineage(g, currentBranch)
 
-			if err := ensureLocal(git, printer, lineageBranches); err != nil {
+			if err := ensureLocal(g, git, printer, lineageBranches); err != nil {
 				return err
 			}
 
@@ -85,6 +85,12 @@ st restack --to-current`,
 					return fmt.Errorf("specify --to-current or switch to the tip branch")
 				}
 				lineageBranches = restack.GetAncestors(g, currentBranch)
+			}
+
+			for _, name := range lineageBranches {
+				if !git.LocalBranchExists(name) {
+					return fmt.Errorf("'%s' is not in this clone, and was probably merged or deleted: take it out of the stack with 'st detach %s'", name, name)
+				}
 			}
 
 			// Fire pre-restack hook (can block)

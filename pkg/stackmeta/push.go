@@ -337,7 +337,8 @@ func (s *Store) pushMeta(name, src, expected string) error {
 	return s.git.PushArgs(ref, lease(ref, expected), remote, src+":"+ref)
 }
 
-// forget drops what is recorded of branches whose metadata is gone everywhere.
+// forget drops what is recorded of branches whose metadata is gone everywhere,
+// but not that a branch which still exists was taken out of its stack here.
 func (s *Store) forget(names []string) error {
 	if len(names) == 0 {
 		return nil
@@ -356,6 +357,9 @@ func (s *Store) forget(names []string) error {
 			changes[name] = ""
 		}
 		delete(synced, name)
+		if r.tip(name) != "" {
+			synced[name] = agreed{Detached: true}
+		}
 	}
 	if err := s.updateRefs(TrackingPrefix, changes); err != nil {
 		return err
@@ -372,15 +376,43 @@ func (s *Store) Orphans(names []string) ([]string, error) {
 		return nil, err
 	}
 	var candidates []string
-	args := []string{"ls-remote", "--heads", remote}
 	for _, name := range names {
 		if r.fetched[name] != "" && r.tip(name) == "" {
 			candidates = append(candidates, name)
-			args = append(args, "refs/heads/"+name)
 		}
 	}
-	if len(candidates) == 0 {
+	return s.notOnOrigin(candidates)
+}
+
+// Retired returns the branches of names, whose metadata another clone removed,
+// that origin no longer has either, and that are here what they last were
+// there: whoever merged or deleted them had all that this clone has.
+func (s *Store) Retired(names []string) ([]string, error) {
+	r, err := s.readRefs()
+	if err != nil {
+		return nil, err
+	}
+	synced, err := s.loadSynced()
+	if err != nil {
+		return nil, err
+	}
+	var candidates []string
+	for _, name := range names {
+		if r.tracking[name] == "" && r.heads[name] != "" && r.heads[name] == synced[name].Head {
+			candidates = append(candidates, name)
+		}
+	}
+	return s.notOnOrigin(candidates)
+}
+
+// notOnOrigin returns the branches of names that origin does not have.
+func (s *Store) notOnOrigin(names []string) ([]string, error) {
+	if len(names) == 0 {
 		return nil, nil
+	}
+	args := []string{"ls-remote", "--heads", remote}
+	for _, name := range names {
+		args = append(args, "refs/heads/"+name)
 	}
 	out, err := s.git.Output(nil, "", args...)
 	if err != nil {
@@ -392,11 +424,11 @@ func (s *Store) Orphans(names []string) ([]string, error) {
 			onRemote[strings.TrimPrefix(ref, "refs/heads/")] = true
 		}
 	}
-	var orphans []string
-	for _, name := range candidates {
+	var missing []string
+	for _, name := range names {
 		if !onRemote[name] {
-			orphans = append(orphans, name)
+			missing = append(missing, name)
 		}
 	}
-	return orphans, nil
+	return missing, nil
 }

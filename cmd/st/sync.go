@@ -27,7 +27,8 @@ func syncCmd() *cobra.Command {
      lineage that another clone published and this one did not change
   3. finds the branches whose pull request was merged, squash merges included,
      removes them from the stack and deletes them, and gives their children
-     the merged branch's parent
+     the merged branch's parent. A branch merged elsewhere in a later version
+     than the one here leaves the stack, but is not deleted
   4. restacks the current lineage onto the updated trunk
   5. pushes the branches of the current lineage, with --force-with-lease, each
      together with its place in the stack (its metadata ref), and removes the
@@ -123,7 +124,7 @@ st sync --json`,
 			}
 
 			if result != nil && !asJSON {
-				printSyncResult(printer, g.Root, result)
+				printSyncResult(printer, g.Root, result, err == nil)
 			}
 
 			if err != nil {
@@ -209,7 +210,7 @@ func printDryRun(root string, result *stync.Result) {
 	}
 }
 
-func printSyncResult(printer *output.Printer, root string, result *stync.Result) {
+func printSyncResult(printer *output.Printer, root string, result *stync.Result, complete bool) {
 	if result.TrunkUpdated {
 		printer.SyncTrunkUpdated(root)
 	}
@@ -221,6 +222,9 @@ func printSyncResult(printer *output.Printer, root string, result *stync.Result)
 	}
 	for _, branch := range result.TakenOut {
 		printer.Println("'%s' was taken out of its stack in another clone; it stays in this one (to follow: st detach %s)", branch, branch)
+	}
+	for _, branch := range result.Retired {
+		printer.Println("'%s' was merged or deleted on origin, and has no work of its own here: it is out of its stack (the branch stays; to delete it: git branch -D %s)", branch, branch)
 	}
 	for _, branch := range result.MergedBranches {
 		printer.SyncMergedDetected(branch)
@@ -256,7 +260,9 @@ func printSyncResult(printer *output.Printer, root string, result *stync.Result)
 		printer.Info("Removed from origin's stack metadata: %s", branch)
 	}
 
-	printer.SyncSummary(len(result.MergedBranches), result.RestackedCount, len(result.PushedBranches))
+	if complete {
+		printer.SyncSummary(len(result.MergedBranches), result.RestackedCount, len(result.PushedBranches))
+	}
 
 	for _, failed := range result.FailedPushes {
 		printer.Warning("failed to push %s: %s", failed.Branch, failed.Reason)

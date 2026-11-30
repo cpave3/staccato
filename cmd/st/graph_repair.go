@@ -70,7 +70,7 @@ st graph repair --from-prs`,
 				}
 			}
 			names := restack.GetStackBranches(g, current)
-			if err := ensureLocal(gitRunner, printer, append([]string{g.Root}, names...)); err != nil {
+			if err := ensureLocal(g, gitRunner, printer, append([]string{g.Root}, names...)); err != nil {
 				return err
 			}
 			sort.Strings(names)
