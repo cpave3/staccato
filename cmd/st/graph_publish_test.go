@@ -169,6 +169,69 @@ func TestGraphPublishOff(t *testing.T) {
 	cloneOf(t, bare).wantParents(want)
 }
 
+func TestEditsOfASharedGraphMadeWhileOffArePublished(t *testing.T) {
+	for _, published := range []bool{true, false} {
+		bare, trunk := newRemote(t)
+		c := localCloneOf(t, bare)
+		c.stack("f1")
+		c.st("graph", "share")
+		c.st("graph", "publish")
+		if published {
+			c.st("sync")
+		}
+
+		c.st("graph", "publish", "--off")
+		c.st("detach", "f1")
+		c.git("checkout", "--quiet", trunk)
+		c.stack("g1")
+		c.st("graph", "publish")
+		c.st("sync")
+
+		want := map[string]string{"g1": trunk}
+		c.wantParents(want)
+		cloneOf(t, bare).wantParents(want)
+	}
+}
+
+func TestADetachOfAnInheritedBranchMadeWhileOffIsPublished(t *testing.T) {
+	bare, trunk := newRemote(t)
+	a := cloneOf(t, bare)
+	a.stack("f1", "f2")
+	a.st("sync")
+	c := localCloneOf(t, bare)
+
+	c.st("graph", "publish")
+	c.st("graph", "publish", "--off")
+	c.st("detach", "f2")
+	c.st("graph", "publish")
+	c.st("sync")
+
+	want := map[string]string{"f1": trunk}
+	c.wantParents(want)
+	cloneOf(t, bare).wantParents(want)
+}
+
+func TestARestackMadeWhileOffIsPublished(t *testing.T) {
+	bare, trunk := newRemote(t)
+	c := cloneOf(t, bare)
+	c.stack("f1", "f2")
+	c.st("sync")
+
+	// Off by any means, not only by the command.
+	c.git("config", "staccato.publish", "false")
+	moveTrunk(t, bare, trunk, "trunk.txt")
+	c.st("sync")
+	c.git("config", "staccato.publish", "true")
+	c.st("sync")
+
+	for name, parent := range map[string]string{"f1": trunk, "f2": "f1"} {
+		doc := c.git("cat-file", "blob", c.remoteMeta()[name])
+		if base := c.onRemote(parent); !strings.Contains(doc, base) {
+			t.Errorf("origin's metadata of %s is %s, want its base to be %s at %s", name, doc, parent, base)
+		}
+	}
+}
+
 func TestGraphPublishGlobalCoversNewClones(t *testing.T) {
 	bare, trunk := newRemote(t)
 	a := cloneOf(t, bare)

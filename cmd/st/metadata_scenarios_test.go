@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -471,4 +473,39 @@ func TestSyncSaysWhyABranchIsBlockedWhenTheRestackFailsToo(t *testing.T) {
 	}
 	out, _ = b.try("sync", "--json")
 	assertContains(t, out, `"branch": "f2"`)
+}
+
+func TestSyncJSONHasTheNotices(t *testing.T) {
+	a, b, _, _ := pair(t, "f1", "f2", "f3")
+	notices := func(c *clone) string {
+		t.Helper()
+		cmd := exec.Command(stBinary, "sync", "--json")
+		cmd.Dir = c.dir
+		setCoverEnv(cmd)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("st sync --json: %v\n%s", err, out)
+		}
+		var report struct {
+			Notices []string `json:"notices"`
+		}
+		if err := json.Unmarshal(out, &report); err != nil || report.Notices == nil {
+			t.Fatalf("report %s: %v", out, err)
+		}
+		return strings.Join(report.Notices, "\n")
+	}
+	if got := notices(a); got != "" {
+		t.Errorf("notices = %q, want none", got)
+	}
+
+	a.git("checkout", "--quiet", "f2")
+	a.st("insert", "mid")
+	a.git("checkout", "--quiet", "f3")
+	a.st("move", "--onto", "f1")
+	assertContains(t, notices(a), "'f2' is stacked on 'mid'")
+
+	a.st("detach", "f3")
+	a.git("checkout", "--quiet", "f2")
+	a.st("sync")
+	assertContains(t, notices(b), "'f3' was taken out of its stack in another clone")
 }

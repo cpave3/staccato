@@ -231,10 +231,13 @@ func gitReason(err error) string {
 // before to after. Branches the change did not touch keep their metadata, so
 // that only real edits have to be pushed.
 //
+// A clone that stopped publishing keeps its own metadata in line, so that what
+// is edited meanwhile is known for an edit when it publishes again.
+//
 // Metadata that cannot be written does not fail it: the notices say so, and
 // later commands try again.
 func (s *Store) Save(before, after *graph.Graph) (notices []string, err error) {
-	if !s.enabled {
+	if !s.enabled && !s.published() {
 		return nil, nil
 	}
 	r, err := s.readRefs()
@@ -331,6 +334,13 @@ type agreed struct {
 const pendingRemoval = "-"
 
 func (s *Store) syncedPath() string { return filepath.Join(s.gitDir, "stack", "synced.json") }
+
+// published reports whether the clone ever published its stacks: Reconcile
+// leaves a record, even an empty one.
+func (s *Store) published() bool {
+	_, err := os.Stat(s.syncedPath())
+	return err == nil
+}
 
 func (s *Store) loadSynced() (map[string]agreed, error) {
 	synced := map[string]agreed{}

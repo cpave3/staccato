@@ -8,7 +8,8 @@ const Setting = "staccato.publish"
 
 // Enabled reports whether the clone publishes its stacks and takes those of
 // other clones. Unless told to, it does neither: its Store reads and writes
-// nothing.
+// nothing, but for the local metadata of a clone that published before (see
+// Store.Save).
 func Enabled(r *git.Runner) bool {
 	value, err := r.Run("config", "--type=bool", "--get", Setting)
 	return err == nil && value == "true"

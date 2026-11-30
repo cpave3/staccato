@@ -67,7 +67,8 @@ over:
       {"branch": "feature-ui",
        "reason": "! [remote rejected] feature-ui -> feature-ui (pending ap-1)"}
     ],
-    "conflict_at": ""
+    "conflict_at": "",
+    "notices": []
   }
 
 Every list is present, and empty when there is nothing in it. With --dry-run,
@@ -173,6 +174,7 @@ type syncReport struct {
 	PushedBranches  []string           `json:"pushed_branches"`
 	FailedPushes    []stync.FailedPush `json:"failed_pushes"`
 	ConflictAt      string             `json:"conflict_at"`
+	Notices         []string           `json:"notices"`
 }
 
 func newSyncReport(result *stync.Result) syncReport {
@@ -184,6 +186,7 @@ func newSyncReport(result *stync.Result) syncReport {
 		PushedBranches:  nonNil(result.PushedBranches),
 		FailedPushes:    nonNil(result.FailedPushes),
 		ConflictAt:      result.ConflictsAt,
+		Notices:         append(nonNil(result.Notices), leftStacks(result)...),
 	}
 }
 
@@ -213,6 +216,18 @@ func printDryRun(root string, result *stync.Result) {
 	}
 }
 
+// leftStacks tells of the branches that left their stack in another clone.
+func leftStacks(result *stync.Result) []string {
+	var lines []string
+	for _, branch := range result.TakenOut {
+		lines = append(lines, fmt.Sprintf("'%s' was taken out of its stack in another clone; it stays in this one (to follow: st detach %s)", branch, branch))
+	}
+	for _, branch := range result.Retired {
+		lines = append(lines, fmt.Sprintf("'%s' was merged or deleted on origin, and has no work of its own here: it is out of its stack (the branch stays; to delete it: git branch -D %s)", branch, branch))
+	}
+	return lines
+}
+
 func printSyncResult(printer *output.Printer, root string, result *stync.Result, complete bool) {
 	if result.TrunkUpdated {
 		printer.SyncTrunkUpdated(root)
@@ -223,11 +238,8 @@ func printSyncResult(printer *output.Printer, root string, result *stync.Result,
 	for _, branch := range result.UpdatedBranches {
 		printer.Println("Updated '%s' to origin's", branch)
 	}
-	for _, branch := range result.TakenOut {
-		printer.Println("'%s' was taken out of its stack in another clone; it stays in this one (to follow: st detach %s)", branch, branch)
-	}
-	for _, branch := range result.Retired {
-		printer.Println("'%s' was merged or deleted on origin, and has no work of its own here: it is out of its stack (the branch stays; to delete it: git branch -D %s)", branch, branch)
+	for _, line := range leftStacks(result) {
+		printer.Println("%s", line)
 	}
 	for _, branch := range result.MergedBranches {
 		printer.SyncMergedDetected(branch)
