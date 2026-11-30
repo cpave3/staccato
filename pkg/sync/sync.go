@@ -231,11 +231,10 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 		}
 	}
 
-	// Taken out of the graph, but not merged: detached or deleted elsewhere.
+	// Detached or deleted in another clone, but not merged: this clone has the
+	// branch, so taking it out of the stack here is the user's decision.
 	for _, branch := range report.Gone {
-		if b, tracked := g.GetBranch(branch); tracked {
-			g.ReparentChildren(branch, b.Parent)
-			g.RemoveBranch(branch)
+		if _, tracked := g.GetBranch(branch); tracked {
 			result.TakenOut = append(result.TakenOut, branch)
 		}
 	}
@@ -252,7 +251,7 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 	}
 
 	// 5. Save graph if branches were removed
-	if len(merged)+len(result.TakenOut)+len(orphans) > 0 {
+	if len(merged)+len(orphans) > 0 {
 		if err := sc.Save(); err != nil {
 			return nil, fmt.Errorf("failed to save graph: %w", err)
 		}

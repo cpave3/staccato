@@ -264,11 +264,47 @@ func TestMetadataOnlyChangeLeavesTheBranchAlone(t *testing.T) {
 		t.Error("f2 was reparented, but its metadata on the remote is the old one")
 	}
 	cloneOf(t, bare).wantParents(map[string]string{"f2": trunk})
+}
+
+func TestADetachElsewhereDoesNotTakeABranchOutOfThisClone(t *testing.T) {
+	bare, trunk := newRemote(t)
+	a := cloneOf(t, bare)
+	a.stack("f1", "f2")
+	a.st("sync")
+	b := cloneOf(t, bare)
+	b.git("checkout", "--quiet", "f1")
 	b.st("sync")
-	b.wantParents(map[string]string{"f2": trunk})
-	if b.git("for-each-ref", "refs/heads/f1") == "" {
-		t.Error("B lost its f1, which was detached and not deleted")
+	a.git("checkout", "--quiet", "f2")
+	a.st("detach", "f1")
+	a.st("sync")
+
+	for range 2 {
+		out := b.st("sync")
+		assertContains(t, out, "'f1' was taken out of its stack in another clone")
+		b.wantParents(map[string]string{"f1": trunk, "f2": trunk})
 	}
+	// Keeping it here does not put it back for everybody.
+	if _, back := b.remoteMeta()["f1"]; back {
+		t.Error("B's sync published f1's metadata again")
+	}
+	b.commit("more.txt", "more")
+	m := cloneOf(t, bare)
+	m.commit("trunk.txt", "moved") // so that B restacks f1
+	m.git("push", "--quiet", "origin", trunk)
+	b.st("sync")
+	if got := b.git("ls-remote", "origin", "refs/heads/f1")[:40]; got != b.git("rev-parse", "f1") {
+		t.Error("B can no longer push f1")
+	}
+	if _, back := b.remoteMeta()["f1"]; back {
+		t.Error("B's restack published f1's metadata again")
+	}
+	a.wantParents(map[string]string{"f2": trunk})
+
+	b.st("detach", "f1")
+	if out := b.st("sync"); strings.Contains(out, "was taken out") {
+		t.Errorf("still reported after the detach:\n%s", out)
+	}
+	b.wantParents(map[string]string{"f2": trunk})
 }
 
 func TestUnpushedEditIsKeptAndTheOtherReported(t *testing.T) {
@@ -600,6 +636,104 @@ func TestFirstRunMigratesALocalGraph(t *testing.T) {
 	a.git("checkout", "--quiet", trunk)
 	a.st("sync")
 	cloneOf(t, bare).wantParents(map[string]string{"f1": trunk, "f2": "f1"})
+}
+
+// localGraph writes the graph an earlier st would have left in the clone, as
+// "branch<parent" pairs, and returns the trunk's commit it bases them on.
+func (c *clone) localGraph(trunk string, pairs ...string) {
+	c.t.Helper()
+	base := c.git("rev-parse", trunk)
+	var entries []string
+	for _, pair := range pairs {
+		name, parent, _ := strings.Cut(pair, "<")
+		entries = append(entries, `"`+name+`":{"name":"`+name+`","parent":"`+parent+`","base_sha":"`+base+`","head_sha":"`+base+`"}`)
+	}
+	stack := filepath.Join(c.dir, ".git", "stack")
+	os.MkdirAll(stack, 0o755)
+	os.WriteFile(filepath.Join(stack, "graph.json"), []byte(`{"version":1,"root":"`+trunk+`","branches":{`+strings.Join(entries, ",")+`}}`), 0o644)
+}
+
+func TestExistingStackWithAStaleEntryKeepsWorking(t *testing.T) {
+	bare, trunk := newRemote(t)
+	for _, when := range []string{"before the first run", "after it"} {
+		c := cloneOf(t, bare)
+		c.git("branch", "--quiet", "f1")
+		c.git("branch", "--quiet", "old")
+		c.localGraph(trunk, "f1<"+trunk, "old<f1")
+		if when == "after it" {
+			c.st("log")
+		}
+		// 'old' was deleted with git; its name is now a directory.
+		c.git("branch", "--quiet", "-D", "old")
+		c.git("checkout", "--quiet", "-b", "old/api", "f1")
+
+		c.st("attach", "old/api", "--parent", "f1")
+
+		c.wantParents(map[string]string{"f1": trunk, "old": "f1", "old/api": "f1"})
+		c.commit("api.txt", "api")
+		c.st("sync")
+	}
+	fresh := cloneOf(t, bare)
+	if got := fresh.parents()["old/api"]; got != "f1" {
+		t.Errorf("old/api is stacked on %q in a fresh clone, want f1", got)
+	}
+}
+
+func TestMetadataThatCannotBeWrittenDoesNotStopACommand(t *testing.T) {
+	bare, trunk := newRemote(t)
+	c := cloneOf(t, bare)
+	c.stack("f1")
+	// A leftover lock, as after a crash.
+	lock := filepath.Join(c.dir, ".git", "refs", "staccato", "meta", "f2.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out := c.st("append", "f2")
+
+	assertContains(t, out, "stack metadata")
+	c.wantParents(map[string]string{"f1": trunk, "f2": "f1"})
+	os.Remove(lock)
+	c.st("log")
+	if c.git("for-each-ref", "refs/staccato/meta/f2") == "" {
+		t.Error("the metadata was not written once it could be")
+	}
+}
+
+func TestAnEditByAnEarlierStIsPublished(t *testing.T) {
+	bare, trunk := newRemote(t)
+	c := cloneOf(t, bare)
+	c.git("branch", "--quiet", "f1")
+	c.git("checkout", "--quiet", "-b", "f2")
+	c.commit("f2.txt", "f2")
+	c.git("push", "--quiet", "origin", "f1", "f2")
+	c.localGraph(trunk, "f1<"+trunk, "f2<f1")
+	c.st("log")
+
+	c.localGraph(trunk, "f1<"+trunk, "f2<"+trunk)
+	c.st("sync")
+
+	if got := cloneOf(t, bare).parents()["f2"]; got != trunk {
+		t.Errorf("f2 is stacked on %q in a fresh clone, want %s", got, trunk)
+	}
+}
+
+func TestExistingSharedGraphMigrates(t *testing.T) {
+	bare, trunk := newRemote(t)
+	c := cloneOf(t, bare)
+	c.git("checkout", "--quiet", "-b", "f1")
+	c.commit("f1.txt", "f1")
+	c.localGraph(trunk, "f1<"+trunk)
+	c.st("graph", "share")
+	// What an earlier st configured, and no metadata yet.
+	c.git("config", "--add", "remote.origin.fetch", "+refs/staccato/*:refs/staccato/*")
+	c.git("update-ref", "-d", "refs/staccato/meta/f1")
+
+	c.st("sync")
+
+	c.wantParents(map[string]string{"f1": trunk})
+	assertContains(t, c.st("graph", "which"), "Shared")
+	cloneOf(t, bare).wantParents(map[string]string{"f1": trunk})
 }
 
 func TestRefspecIsAddedOnce(t *testing.T) {

@@ -220,7 +220,7 @@ func printSyncResult(printer *output.Printer, root string, result *stync.Result)
 		printer.Println("Updated '%s' to origin's", branch)
 	}
 	for _, branch := range result.TakenOut {
-		printer.Println("'%s' was taken out of its stack in another clone; the branch is kept", branch)
+		printer.Println("'%s' was taken out of its stack in another clone; it stays in this one (to follow: st detach %s)", branch, branch)
 	}
 	for _, branch := range result.MergedBranches {
 		printer.SyncMergedDetected(branch)

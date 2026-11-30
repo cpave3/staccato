@@ -3,6 +3,7 @@ package stackmeta
 import (
 	"fmt"
 	"maps"
+	"strings"
 
 	"github.com/cpave3/staccato/pkg/graph"
 )
@@ -14,7 +15,8 @@ type Report struct {
 	// Notices are for the user: changes that were not applied, and why.
 	Notices []string
 	// Gone are branches whose metadata was deleted on origin while this clone
-	// still has the branch: merged, deleted or detached in another clone.
+	// still has the branch: merged, deleted or detached in another clone. They
+	// stay in the graph.
 	Gone []string
 }
 
@@ -57,7 +59,7 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 
 	// The graph of an earlier st, or of an import, has no metadata yet.
 	for _, name := range sortedKeys(g.Branches) {
-		if r.local[name] != "" {
+		if r.local[name] != "" || r.branchless(name) {
 			continue
 		}
 		oid, err := s.hash(g.Branches[name], g.Root)
@@ -70,6 +72,22 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 	entries, unreadable, err := s.readEntries(r)
 	if err != nil {
 		return nil, err
+	}
+
+	// The graph and the metadata are saved together, so a parent they disagree
+	// on was set by an earlier st, or by one that could not write the metadata.
+	for _, name := range sortedKeys(g.Branches) {
+		b := g.Branches[name]
+		e, ok := entries[r.local[name]]
+		if !ok || e.Parent == b.Parent {
+			continue
+		}
+		oid, err := s.hash(b, g.Root)
+		if err != nil {
+			return nil, err
+		}
+		setLocal(name, oid)
+		entries[oid] = Entry{Format: Format, Parent: b.Parent, Base: b.BaseSHA, Trunk: g.Root}
 	}
 
 	names := map[string]bool{}
@@ -203,7 +221,7 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 	}
 
 	if err := s.updateRefs(RefPrefix, changes); err != nil {
-		return nil, err
+		report.Notices = append(report.Notices, strings.Split(err.Error(), "\n")...)
 	}
 	if !maps.Equal(synced, syncedBefore) {
 		if err := s.saveSynced(synced); err != nil {

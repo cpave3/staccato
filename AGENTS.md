@@ -118,7 +118,8 @@ st/
 
 #### pkg/stackmeta
 - One ref per stacked branch, `refs/staccato/meta/<branch>`, holding `{format, parent, base, trunk}`. Three records are compared: local ref, fetched ref (`refs/staccato-remote/origin/<branch>`) and last agreed (`.git/stack/synced.json`). Fetched refs are kept apart from local ones because `git fetch --prune` may overwrite or delete them at any time
-- `context.Load` calls `Reconcile`, which works on refs and the graph and never touches a branch; `StaccatoContext.Save` diffs the graph against the stored one and rewrites the metadata only of branches that changed. **Removing a branch from the graph and saving removes it from every clone** at the next sync
+- `context.Load` calls `Reconcile`, which works on refs and the graph and never touches a branch; `StaccatoContext.Save` diffs the graph against the stored one and rewrites the metadata only of branches that changed. **Removing a branch from the graph and saving removes its metadata from origin** at the next sync; a clone that has the branch keeps its entry (`removedElsewhere`) without publishing it again
+- Existing graphs must keep working: metadata that cannot be written is a notice, never a command's error, and an entry whose branch is gone gets none (`branchless`)
 - The graph's `BaseSHA` has to be in the local branch; the metadata's `base` belongs to the published commits. `settle` keeps the former usable until the branch catches up
 - A branch in the graph may exist only on origin. Call `ensureLocal` / `ensureLineage` before resolving it, and filter to local branches when the lineage is the trunk's (`localLineage` in `pkg/sync`)
 - `TakePublished` decides whether origin's commits or the local ones are newer, from the last agreed head and the reflogs; a branch changed on both sides is blocked, and sync holds back its descendants too (`heldBack`)

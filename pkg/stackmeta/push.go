@@ -20,7 +20,14 @@ func (s *Store) PushBranch(name string, force bool) (metaErr, err error) {
 	if err != nil {
 		return nil, err
 	}
+	synced, err := s.loadSynced()
+	if err != nil {
+		return nil, err
+	}
 	ref, local := RefPrefix+name, r.local[name]
+	if removedElsewhere(local, r.fetched[name], synced[name]) {
+		local = ""
+	}
 	if local == "" || local == r.fetched[name] {
 		if err := s.git.Push(name, force); err != nil {
 			return nil, err
@@ -56,6 +63,12 @@ func (s *Store) PushBranch(name string, force bool) (metaErr, err error) {
 		return &git.PushError{Ref: ref, Reason: reason, Output: pushErr.Output}, nil
 	}
 	return atomicErr, nil
+}
+
+// removedElsewhere reports that another clone removed the metadata from origin
+// and this one has not edited it since. It is kept here, but not pushed back.
+func removedElsewhere(local, fetched string, a agreed) bool {
+	return fetched == "" && local != "" && local == a.Meta
 }
 
 // lease lets a push replace ref only while origin has oid there ("" for no ref).
@@ -133,6 +146,9 @@ func (s *Store) PushPending(skip map[string]bool) (updated, removed []string, fa
 	}
 	for _, name := range sortedKeys(r.local) {
 		local, tracking := r.local[name], r.tracking[name]
+		if removedElsewhere(local, r.fetched[name], synced[name]) {
+			continue
+		}
 		if skip[name] || local == r.fetched[name] || tracking == "" || r.tip(name) != tracking {
 			continue
 		}

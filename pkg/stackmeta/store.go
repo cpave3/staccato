@@ -2,7 +2,9 @@ package stackmeta
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -38,6 +40,13 @@ func (r refs) tip(name string) string {
 		return sha
 	}
 	return r.tracking[name]
+}
+
+// branchless reports that name is no branch, here or on origin: an entry that
+// outlived its branch has nothing to tell other clones, and its metadata ref
+// could be in the way of a branch whose name starts with it.
+func (r refs) branchless(name string) bool {
+	return r.tip(name) == "" && r.fetched[name] == ""
 }
 
 func (s *Store) readRefs() (refs, error) {
@@ -109,7 +118,8 @@ func (s *Store) hash(b *graph.Branch, trunk string) (string, error) {
 }
 
 // updateRefs points each ref at its blob; "" deletes the ref. Deletions come
-// first, so that a/b can replace a.
+// first, so that a/b can replace a. A ref that cannot be changed does not keep
+// the others from it.
 func (s *Store) updateRefs(prefix string, changes map[string]string) error {
 	var deletes, updates strings.Builder
 	for _, name := range sortedKeys(changes) {
@@ -119,15 +129,35 @@ func (s *Store) updateRefs(prefix string, changes map[string]string) error {
 			fmt.Fprintf(&updates, "update %s%s %s\n", prefix, name, oid)
 		}
 	}
+	var failures []error
 	for _, stdin := range []string{deletes.String(), updates.String()} {
 		if stdin == "" {
 			continue
 		}
-		if _, err := s.git.Output(nil, stdin, "update-ref", "--stdin"); err != nil {
-			return fmt.Errorf("failed to write stack metadata: %w", err)
+		if _, err := s.git.Output(nil, stdin, "update-ref", "--stdin"); err == nil {
+			continue
+		}
+		// One bad ref fails them all; find it.
+		for _, line := range strings.SplitAfter(stdin, "\n") {
+			if line == "" {
+				continue
+			}
+			if _, err := s.git.Output(nil, line, "update-ref", "--stdin"); err != nil {
+				failures = append(failures, fmt.Errorf("stack metadata could not be written: %s", gitReason(err)))
+			}
 		}
 	}
-	return nil
+	return errors.Join(failures...)
+}
+
+// gitReason is the first line git printed for a failed command.
+func gitReason(err error) string {
+	_, out, ok := strings.Cut(err.Error(), "\nOutput: ")
+	if !ok {
+		out = err.Error()
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	return line
 }
 
 // Save brings the local metadata in line with a change of the graph from
@@ -148,10 +178,26 @@ func (s *Store) Save(before, after *graph.Graph) error {
 			}
 		}
 	}
-	if err := s.noteRemoved(removed, r); err != nil {
+	synced, err := s.loadSynced()
+	if err != nil {
 		return err
 	}
+	syncedBefore := maps.Clone(synced)
+	for _, name := range removed {
+		// Known to be on origin, so that its absence here reads as an edit and
+		// not as metadata yet to come.
+		if a := synced[name]; a.Meta == "" {
+			a.Meta = r.fetched[name]
+			synced[name] = a
+		}
+	}
 	for name, b := range after.Branches {
+		if r.branchless(name) {
+			if r.local[name] != "" {
+				changes[name] = ""
+			}
+			continue
+		}
 		if before != nil && r.local[name] != "" && before.Root == after.Root {
 			if was, ok := before.Branches[name]; ok && was.Parent == b.Parent && was.BaseSHA == b.BaseSHA {
 				continue
@@ -164,32 +210,20 @@ func (s *Store) Save(before, after *graph.Graph) error {
 		if oid != r.local[name] {
 			changes[name] = oid
 		}
-	}
-	return s.updateRefs(RefPrefix, changes)
-}
-
-// noteRemoved records that the removed branches were known to be on origin, so
-// that their absence here reads as an edit and not as metadata yet to come.
-func (s *Store) noteRemoved(names []string, r refs) error {
-	if len(names) == 0 {
-		return nil
-	}
-	synced, err := s.loadSynced()
-	if err != nil {
-		return err
-	}
-	changed := false
-	for _, name := range names {
-		if a := synced[name]; a.Meta == "" && r.fetched[name] != "" {
-			a.Meta = r.fetched[name]
-			synced[name] = a
-			changed = true
+		if a := synced[name]; removedElsewhere(r.local[name], r.fetched[name], a) && before != nil {
+			// A restack is not a decision to stack it again for everybody.
+			if was, ok := before.Branches[name]; ok && was.Parent == b.Parent {
+				a.Meta = oid
+				synced[name] = a
+			}
 		}
 	}
-	if !changed {
-		return nil
+	if !maps.Equal(synced, syncedBefore) {
+		if err := s.saveSynced(synced); err != nil {
+			return err
+		}
 	}
-	return s.saveSynced(synced)
+	return s.updateRefs(RefPrefix, changes)
 }
 
 // agreed is what this clone and origin both had for a branch when they last

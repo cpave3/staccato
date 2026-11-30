@@ -206,11 +206,16 @@ func loadStaccatoContext() (*stcontext.StaccatoContext, error) {
 	if err != nil {
 		return nil, err
 	}
-	// On standard error, so that JSON on standard output stays JSON.
+	printNotices(sc)
+	return sc, nil
+}
+
+// printNotices prints what sc has to tell the user, on standard error, so that
+// JSON on standard output stays JSON.
+func printNotices(sc *stcontext.StaccatoContext) {
 	for _, n := range sc.Notices {
 		fmt.Fprintf(os.Stderr, "Note: %s\n", n)
 	}
-	return sc, nil
 }
 
 // ensureLocal creates the branches a command is about to work on that this
@@ -242,5 +247,7 @@ func checkStaleness(g *graph.Graph, gitRunner *git.Runner, printer *output.Print
 // saveContext saves the graph
 func saveContext(g *graph.Graph, repoPath string, gitRunner *git.Runner) error {
 	sc := stcontext.NewContext(g, gitRunner, repoPath)
-	return sc.Save()
+	err := sc.Save()
+	printNotices(sc)
+	return err
 }

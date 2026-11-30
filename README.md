@@ -324,8 +324,8 @@ git checkout feature/ui     # carry on: st sync, st restack, st append …
 - **Fetch.** The first time `st` runs in a clone it adds the fetch refspec `+refs/staccato/meta/*:refs/staccato-remote/origin/*` to `origin`, says so, and fetches the metadata once (without ever asking for a password). From then on `git fetch` and `st sync` bring it.
 - **Merge.** Fetched metadata is applied to the branches you have not changed. An edit of yours that is not pushed yet stays, and st reports a fetched one that contradicts it; `st sync` then pushes yours.
 - **Branches.** A branch that exists only on origin is shown in the stack. The ones in the stack you are on are created when a command needs them. `st sync` and `st restack` move a branch to what another clone published if you have no work of your own on it; a branch changed on both sides is reported, and `st sync` neither restacks nor pushes it or the branches stacked on it. On the trunk, `st sync` works only on the branches you have, and creates the ones below them.
-- **Clean-up.** When a branch is merged, deleted or detached, `st sync` removes its metadata here and on origin. Other clones drop it at their next `st sync`.
-- **Existing graphs.** The first run writes the metadata of the graph a clone already has; the next `st sync` pushes it.
+- **Clean-up.** When a branch is merged, deleted or detached, `st sync` removes its metadata here and on origin. Other clones drop a merged branch at their next `st sync`. A branch that was only detached elsewhere stays in the stack of a clone that has it; `st sync` says so, and `st detach` follows.
+- **Existing stacks.** They keep working, and need no step of yours: the first `st` command writes the metadata of the graph a clone already has, in local and shared mode alike, and the next `st sync` pushes it. Metadata that cannot be written never stops a command; it is reported and tried again by the next one.
 - **Repair.** For stacks whose metadata was never pushed, `st graph repair --from-prs` rebuilds it from GitHub's open pull requests (each one based on another's branch), and pushes it. `--dry-run` shows what it would record.
 
 The metadata document:
