@@ -177,6 +177,12 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 	}
 
 	applied, moved := s.apply(g, todo)
+	for _, name := range sortedKeys(todo) {
+		p := todo[name]
+		if b, ok := g.Branches[name]; p.fetched && r.heads[name] != "" && (!ok || b.Parent != p.entry.Parent) && leftStack(p.entry.Parent, g) {
+			report.Notices = append(report.Notices, fmt.Sprintf("'%s' was not moved onto '%s', where origin has it: '%s' is in no stack here", name, p.entry.Parent, p.entry.Parent))
+		}
+	}
 	for _, name := range applied {
 		p := todo[name]
 		if r.local[name] != p.oid {

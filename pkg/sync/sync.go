@@ -175,16 +175,10 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 
 	// Branches another clone moved and this one did not change come first, so
 	// that nothing below works on, or pushes, outdated commits.
-	updated, blocked, err := sc.Meta().TakePublished(activeLineage)
+	updated, blocked, err := sc.TakePublished(activeLineage)
+	result.UpdatedBranches = updated
 	if err != nil {
 		return result, err
-	}
-	result.UpdatedBranches = updated
-	if len(updated) > 0 {
-		// Their recorded bases fit them now.
-		if _, err := sc.Reconcile(); err != nil {
-			return result, err
-		}
 	}
 
 	// 3. Detect merged branches
@@ -303,7 +297,19 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 		result.FailedPushes = append(result.FailedPushes, FailedPush{Branch: b.Branch, Reason: b.Reason})
 	}
 	if !opts.DownOnly {
-		if err := pushAll(sc, result, localLineage(sc, originalBranch), held, blocked); err != nil {
+		// Only what was compared with origin above: a lineage that widened since,
+		// to the trunk's, would bring in branches that may be outdated.
+		left := map[string]bool{}
+		for _, branch := range merged {
+			left[branch] = true
+		}
+		var toPush []string
+		for _, branch := range activeLineage {
+			if !left[branch] {
+				toPush = append(toPush, branch)
+			}
+		}
+		if err := pushAll(sc, result, toPush, held, blocked); err != nil {
 			return result, err
 		}
 	}
@@ -396,7 +402,8 @@ func pushAll(sc *stcontext.StaccatoContext, result *Result, lineage []string, he
 			continue
 		}
 		result.PushedBranches = append(result.PushedBranches, branch)
-		if metaErr != nil {
+		var unplaced *stackmeta.Unplaced
+		if metaErr != nil && !errors.As(metaErr, &unplaced) { // else PushPending tells, if it still is
 			skip[branch] = true
 			result.FailedPushes = append(result.FailedPushes, pushFailure(stackmeta.RefPrefix+branch, metaErr))
 		}
@@ -407,6 +414,11 @@ func pushAll(sc *stcontext.StaccatoContext, result *Result, lineage []string, he
 	}
 	result.PrunedMetadata = removed
 	for _, f := range failures {
+		var unplaced *stackmeta.Unplaced
+		if errors.As(f.Err, &unplaced) {
+			result.Notices = append(result.Notices, unplaced.Error())
+			continue
+		}
 		result.FailedPushes = append(result.FailedPushes, pushFailure(stackmeta.RefPrefix+f.Branch, f.Err))
 	}
 	return nil

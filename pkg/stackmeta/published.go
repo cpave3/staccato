@@ -3,6 +3,8 @@ package stackmeta
 import (
 	"fmt"
 	"strings"
+
+	"github.com/cpave3/staccato/pkg/graph"
 )
 
 // Blocked is a branch that origin changed and that could not be brought up to
@@ -26,9 +28,22 @@ func (s *Store) TakePublished(names []string) (updated []string, blocked []Block
 	if err != nil {
 		return nil, nil, err
 	}
+	changed := false
+	record := func(name, head string) {
+		a := synced[name]
+		changed = changed || a.Head != head
+		a.Head = head
+		synced[name] = a
+	}
 	for _, name := range names {
 		local, published := r.heads[name], r.tracking[name]
-		if local == "" || published == "" || local == published || s.contains(local, published) {
+		if local == "" || published == "" || local == published {
+			continue
+		}
+		if s.contains(local, published) {
+			// Origin's commits are in the local branch. A restack may rewrite
+			// them, after which nothing else would tell that they were.
+			record(name, published)
 			continue
 		}
 		head := synced[name].Head
@@ -44,15 +59,46 @@ func (s *Store) TakePublished(names []string) (updated []string, blocked []Block
 			blocked = append(blocked, Blocked{name, reason})
 			continue
 		}
-		a := synced[name]
-		a.Head = published
-		synced[name] = a
+		record(name, published)
 		updated = append(updated, name)
 	}
-	if len(updated) > 0 {
+	if changed {
 		err = s.saveSynced(synced)
 	}
 	return updated, blocked, err
+}
+
+// FitBases gives each named branch, which TakePublished moved, a base that is
+// in the commits it has now, when origin's metadata does not: an earlier st
+// published the commits without any. Names come parents first. A branch whose
+// base cannot be told keeps the one it has. It reports whether g changed.
+func (s *Store) FitBases(g *graph.Graph, names []string) (bool, error) {
+	r, err := s.readRefs()
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	for _, name := range names {
+		b, ok := g.Branches[name]
+		head := r.heads[name]
+		if !ok || r.fetched[name] != "" && s.contains(head, b.BaseSHA) {
+			continue
+		}
+		parent := r.tip(b.Parent)
+		base, err := s.git.GetMergeBase(head, parent)
+		if err != nil {
+			continue
+		}
+		if p, stacked := g.Branches[b.Parent]; stacked && base != parent && s.contains(p.BaseSHA, base) {
+			// The parent was rewritten since: none of its commits are in the
+			// branch, so where its own begin cannot be told.
+			continue
+		}
+		if b.BaseSHA != base {
+			b.BaseSHA, changed = base, true
+		}
+	}
+	return changed, nil
 }
 
 // wasAt reports whether ref's reflog has commit, which is how git itself tells

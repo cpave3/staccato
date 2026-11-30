@@ -155,19 +155,37 @@ func addFromRemote(g *graph.Graph, r *git.Runner, head, parent string) error {
 // branches below them: a stack is of no use to another clone without its
 // bottom. A branch below that this clone changed is left to 'st sync'.
 func pushWithAncestry(sc *stcontext.StaccatoContext, names []string) error {
+	return pushMetadata(sc, names, true)
+}
+
+// pushAncestry is pushWithAncestry without the named branch itself.
+func pushAncestry(sc *stcontext.StaccatoContext, name string) error {
+	return pushMetadata(sc, []string{name}, false)
+}
+
+func pushMetadata(sc *stcontext.StaccatoContext, names []string, withNames bool) error {
 	push := map[string]bool{}
+	var ordered []string // parents first
+	add := func(name string) {
+		if !push[name] && name != sc.Graph.Root {
+			push[name] = true
+			ordered = append(ordered, name)
+		}
+	}
 	for _, name := range names {
-		push[name] = true
 		for _, below := range restack.GetAncestors(sc.Graph, name) {
 			here, err := sc.Git.Run("rev-parse", "--verify", "-q", "refs/heads/"+below)
 			there, _ := sc.Git.Run("rev-parse", "--verify", "-q", "refs/remotes/origin/"+below)
-			if below != sc.Graph.Root && there != "" && (err != nil || here == there) {
-				push[below] = true
+			if below != name && there != "" && (err != nil || here == there) {
+				add(below)
 			}
+		}
+		if withNames {
+			add(name)
 		}
 	}
 	var failed []string
-	for _, name := range sortedNames(push) {
+	for _, name := range ordered {
 		if err := sc.Meta().PushMetadata(name); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to push the metadata of %s: %v\n", name, err)
 			failed = append(failed, name)

@@ -64,6 +64,29 @@ func (c *clone) git(args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// gitIn runs git with stdin.
+func (c *clone) gitIn(stdin string, args ...string) string {
+	c.t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = c.dir
+	cmd.Stdin = strings.NewReader(stdin)
+	out, err := cmd.Output()
+	if err != nil {
+		c.t.Fatalf("git %v in %s: %v", args, c.dir, err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// gitFails runs a git command that has to fail.
+func (c *clone) gitFails(args ...string) {
+	c.t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = c.dir
+	if out, err := cmd.CombinedOutput(); err == nil {
+		c.t.Fatalf("git %v in %s succeeded:\n%s", args, c.dir, out)
+	}
+}
+
 // try runs st and returns everything it printed, and its error.
 func (c *clone) try(args ...string) (string, error) {
 	c.t.Helper()
@@ -83,11 +106,28 @@ func (c *clone) st(args ...string) string {
 	return out
 }
 
-func (c *clone) commit(file, content string) {
+func (c *clone) write(file, content string) {
 	c.t.Helper()
 	if err := os.WriteFile(filepath.Join(c.dir, file), []byte(content), 0o644); err != nil {
 		c.t.Fatal(err)
 	}
+}
+
+// graphFile writes the clone's graph.json, as an earlier st would have.
+func (c *clone) graphFile(content string) {
+	c.t.Helper()
+	stack := filepath.Join(c.dir, ".git", "stack")
+	if err := os.MkdirAll(stack, 0o755); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stack, "graph.json"), []byte(content), 0o644); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func (c *clone) commit(file, content string) {
+	c.t.Helper()
+	c.write(file, content)
 	c.git("add", ".")
 	c.git("commit", "--quiet", "-m", "change "+file)
 }
@@ -648,9 +688,7 @@ func (c *clone) localGraph(trunk string, pairs ...string) {
 		name, parent, _ := strings.Cut(pair, "<")
 		entries = append(entries, `"`+name+`":{"name":"`+name+`","parent":"`+parent+`","base_sha":"`+base+`","head_sha":"`+base+`"}`)
 	}
-	stack := filepath.Join(c.dir, ".git", "stack")
-	os.MkdirAll(stack, 0o755)
-	os.WriteFile(filepath.Join(stack, "graph.json"), []byte(`{"version":1,"root":"`+trunk+`","branches":{`+strings.Join(entries, ",")+`}}`), 0o644)
+	c.graphFile(`{"version":1,"root":"` + trunk + `","branches":{` + strings.Join(entries, ",") + `}}`)
 }
 
 func TestExistingStackWithAStaleEntryKeepsWorking(t *testing.T) {

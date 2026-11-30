@@ -279,9 +279,10 @@ func (s *Store) Save(before, after *graph.Graph) (notices []string, err error) {
 		if oid != r.local[name] {
 			changes[name] = oid
 		}
-		if a := synced[name]; removedElsewhere(r.local[name], r.fetched[name], a) && before != nil {
-			// A restack is not a decision to stack it again for everybody.
-			if was, ok := before.Branches[name]; ok && was.Parent == b.Parent {
+		if a := synced[name]; behindOrigin(r.local[name], r.fetched[name], a) && before != nil {
+			// A restack is not a decision about its place in the stack, and
+			// neither is its parent leaving the stack.
+			if was, ok := before.Branches[name]; ok && (was.Parent == b.Parent || leftStack(was.Parent, after)) {
 				a.Meta = oid
 				synced[name] = a
 			}
@@ -292,6 +293,12 @@ func (s *Store) Save(before, after *graph.Graph) (notices []string, err error) {
 		err = s.saveSynced(synced)
 	}
 	return notices, err
+}
+
+// leftStack reports that parent, which a branch was stacked on, is not in g.
+func leftStack(parent string, g *graph.Graph) bool {
+	_, in := g.Branches[parent]
+	return !in && parent != g.Root
 }
 
 // agreed is what this clone and origin both had for a branch when they last

@@ -196,6 +196,23 @@ func (sc *StaccatoContext) Reconcile() (*stackmeta.Report, error) {
 	return report, nil
 }
 
+// TakePublished moves the named branches, given parents first, to what another
+// clone published (see stackmeta.TakePublished), and fits the graph to them.
+func (sc *StaccatoContext) TakePublished(names []string) (updated []string, blocked []stackmeta.Blocked, err error) {
+	updated, blocked, err = sc.Meta().TakePublished(names)
+	if err != nil || len(updated) == 0 {
+		return updated, blocked, err
+	}
+	if _, err := sc.Reconcile(); err != nil {
+		return updated, blocked, err
+	}
+	changed, err := sc.Meta().FitBases(sc.Graph, updated)
+	if err == nil && changed {
+		err = sc.Save()
+	}
+	return updated, blocked, err
+}
+
 func (sc *StaccatoContext) localPath() string {
 	return filepath.Join(sc.gitDir, "stack", "graph.json")
 }

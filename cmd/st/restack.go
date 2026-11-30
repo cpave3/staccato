@@ -17,18 +17,12 @@ import (
 // this one did not change, to those commits. It uses what was last fetched.
 func takePublished(g *graph.Graph, gitRunner *git.Runner, repoPath string, printer *output.Printer, branches []string) error {
 	sc := stcontext.NewContext(g, gitRunner, repoPath)
-	updated, blocked, err := sc.Meta().TakePublished(branches)
-	if err != nil {
-		return err
-	}
+	updated, blocked, err := sc.TakePublished(branches)
 	for _, name := range updated {
 		printer.Println("Updated '%s' to origin's", name)
 	}
 	for _, b := range blocked {
 		printer.Warning("%s", b.Reason)
-	}
-	if len(updated) > 0 {
-		_, err = sc.Reconcile()
 	}
 	return err
 }

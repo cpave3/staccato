@@ -44,6 +44,16 @@ func (s *Store) PushBranch(name string, force bool) (metaErr, err error) {
 		}
 		return nil, s.recordPush(name, local)
 	}
+	entries, _, err := s.readEntries(r)
+	if err != nil {
+		return nil, err
+	}
+	if missing := unplaced(name, r, entries); missing != "" {
+		if err := s.git.Push(name, force); err != nil {
+			return nil, err
+		}
+		return &Unplaced{Branch: name, Missing: missing}, s.recordPush(name, "")
+	}
 
 	args := []string{"--atomic", "-u", lease(ref, r.fetched[name])}
 	if force {
@@ -75,20 +85,47 @@ func (s *Store) PushBranch(name string, force bool) (metaErr, err error) {
 	return atomicErr, nil
 }
 
-// removedElsewhere reports that another clone removed the metadata from origin
-// and this one has not edited it since. It is kept here, but not pushed back.
-func removedElsewhere(local, fetched string, a agreed) bool {
-	return fetched == "" && local != "" && local == a.Meta
+// Unplaced is metadata that was not pushed, because no other clone could place
+// the branch: Missing, below it, has none on origin.
+type Unplaced struct {
+	Branch  string
+	Missing string
+}
+
+func (u *Unplaced) Error() string {
+	return fmt.Sprintf("'%s' is stacked on '%s', whose place in the stack is not on origin yet: run 'st sync' on '%s' to publish both", u.Branch, u.Missing, u.Missing)
+}
+
+// unplaced is the branch that keeps name from being placed by a clone that has
+// only what is on origin, or "".
+func unplaced(name string, r refs, entries map[string]Entry) string {
+	seen := map[string]bool{name: true}
+	for e := entries[r.local[name]]; e.Parent != e.Trunk; {
+		parent := e.Parent
+		if r.fetched[parent] == "" || seen[parent] {
+			return parent
+		}
+		seen[parent] = true
+		e = entries[r.fetched[parent]]
+	}
+	return ""
+}
+
+// behindOrigin reports that another clone changed or removed the metadata on
+// origin, and this one has not edited it since the two agreed. What is here
+// stays, but is not pushed over origin's.
+func behindOrigin(local, fetched string, a agreed) bool {
+	return local != "" && local == a.Meta && fetched != local
 }
 
 // keptBack is the branches whose metadata stays off origin because another
-// clone removed it, unless a branch that origin has, or is about to be given
-// (onOrigin false), is stacked on it: without the branches below it, no other
-// clone could place that one.
+// clone changed or removed it. One that was removed is published again if a
+// branch that origin has, or is about to be given (onOrigin false), is stacked
+// on it: without the branches below it, no other clone could place that one.
 func (s *Store) keptBack(r refs, synced map[string]agreed, onOrigin bool) (map[string]bool, error) {
 	kept := map[string]bool{}
 	for name, local := range r.local {
-		if removedElsewhere(local, r.fetched[name], synced[name]) {
+		if behindOrigin(local, r.fetched[name], synced[name]) {
 			kept[name] = true
 		}
 	}
@@ -109,7 +146,9 @@ func (s *Store) keptBack(r refs, synced map[string]agreed, onOrigin bool) (map[s
 		}
 	}
 	for name := range needed {
-		delete(kept, name)
+		if r.fetched[name] == "" {
+			delete(kept, name)
+		}
 	}
 	return kept, nil
 }
@@ -200,7 +239,11 @@ func (s *Store) PushPending(skip map[string]bool) (updated, removed []string, fa
 			failures = append(failures, Failure{name, errPending(name)})
 		}
 	}
-	for _, name := range sortedKeys(r.local) {
+	entries, _, err := s.readEntries(r)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, name := range parentsFirst(r.local, entries) {
 		local, tracking := r.local[name], r.tracking[name]
 		if kept[name] || synced[name].Pending != "" {
 			continue
@@ -228,6 +271,25 @@ func (s *Store) PushPending(skip map[string]bool) (updated, removed []string, fa
 	return updated, removed, failures, s.forget(removed)
 }
 
+// parentsFirst is the branches with metadata, each after the one it is on.
+func parentsFirst(local map[string]string, entries map[string]Entry) []string {
+	var names []string
+	seen := map[string]bool{}
+	var visit func(name string)
+	visit = func(name string) {
+		if seen[name] || local[name] == "" {
+			return
+		}
+		seen[name] = true
+		visit(entries[local[name]].Parent)
+		names = append(names, name)
+	}
+	for _, name := range sortedKeys(local) {
+		visit(name)
+	}
+	return names
+}
+
 // PushMetadata pushes a branch's metadata without the branch. The metadata has
 // to describe the branch as it is on origin.
 func (s *Store) PushMetadata(name string) error {
@@ -246,8 +308,15 @@ func (s *Store) PushMetadata(name string) error {
 	if local == "" {
 		return fmt.Errorf("%s has no metadata", name)
 	}
-	if local == r.fetched[name] {
+	if local == r.fetched[name] || r.fetched[name] != "" && behindOrigin(local, r.fetched[name], synced[name]) {
 		return nil
+	}
+	entries, _, err := s.readEntries(r)
+	if err != nil {
+		return err
+	}
+	if missing := unplaced(name, r, entries); missing != "" {
+		return &Unplaced{Branch: name, Missing: missing}
 	}
 	if err := s.pushMeta(name, RefPrefix+name, r.fetched[name]); err != nil {
 		return err

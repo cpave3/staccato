@@ -69,14 +69,15 @@ st pr make --web`,
 			if !gitRunner.RemoteBranchExists(currentBranch) {
 				fmt.Printf("Branch '%s' has not been pushed — pushing now...\n", currentBranch)
 				sc := stcontext.NewContext(g, gitRunner, repoPath)
+				if err := pushAncestry(sc, currentBranch); err != nil {
+					printer.Warning("the branches below it are in no stack on origin: %v", err)
+				}
 				metaErr, err := sc.Meta().PushBranch(currentBranch, false)
 				if err != nil {
 					return fmt.Errorf("failed to push branch: %w", err)
 				}
 				if metaErr != nil {
 					printer.Warning("the branch was pushed without its stack metadata: %v", metaErr)
-				} else if err := pushWithAncestry(sc, []string{currentBranch}); err != nil {
-					printer.Warning("the branches below it are in no stack on origin: %v", err)
 				}
 			}
 
