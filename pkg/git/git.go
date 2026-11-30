@@ -547,7 +547,7 @@ func (r *Runner) AddFetchRefspec(refspec string) error {
 
 // RemoveFetchRefspec removes a fetch refspec from remote.origin.fetch
 func (r *Runner) RemoveFetchRefspec(refspec string) error {
-	_, err := r.Run("config", "--unset", "remote.origin.fetch", refspec)
+	_, err := r.Run("config", "--fixed-value", "--unset", "remote.origin.fetch", refspec)
 	return err
 }
 

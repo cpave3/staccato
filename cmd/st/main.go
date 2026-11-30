@@ -11,6 +11,7 @@ import (
 	"github.com/cpave3/staccato/pkg/git"
 	"github.com/cpave3/staccato/pkg/graph"
 	"github.com/cpave3/staccato/pkg/output"
+	"github.com/cpave3/staccato/pkg/restack"
 	"github.com/cpave3/staccato/pkg/staleness"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
@@ -104,6 +105,21 @@ one below them changes. Commit with git as usual.`,
 	rootCmd.AddCommand(updateCmd())
 
 	explainMisuse(rootCmd)
+}
+
+// ensureLineage creates the branches of the stack that branch ("" for the
+// current one) is in and this clone knows only from origin. For the trunk or an
+// untracked branch it does nothing.
+func ensureLineage(sc *stcontext.StaccatoContext, branch string) error {
+	if branch == "" {
+		// A detached HEAD is the command's own to report.
+		branch, _ = sc.Git.GetCurrentBranch()
+	}
+	if _, tracked := sc.Graph.GetBranch(branch); !tracked {
+		return nil
+	}
+	_, err := sc.EnsureLocal(restack.GetLineage(sc.Graph, branch))
+	return err
 }
 
 // banner renders the staccato wordmark with a horizontal colour gradient.

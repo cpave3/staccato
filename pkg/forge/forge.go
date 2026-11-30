@@ -34,10 +34,21 @@ type PRStatusInfo struct {
 	CheckStatus  string // pass, fail, pending, ""
 }
 
+// OpenPR is an open pull request.
+type OpenPR struct {
+	Number int
+	Head   string
+	Base   string
+	// Fork: the head branch is in another repository.
+	Fork bool
+}
+
 // Forge abstracts PR operations across hosting providers.
 type Forge interface {
 	CreatePR(opts PRCreateOpts) error
 	ViewPR(opts PRViewOpts) error
+	// OpenPRs lists the repository's open pull requests.
+	OpenPRs() ([]OpenPR, error)
 	StackStatus(branches []string) (map[string]*PRStatusInfo, error)
 }
 

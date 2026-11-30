@@ -88,6 +88,11 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (result *Result, err error
 
 	var branches []BranchResult
 	for _, b := range lineage(sc.Graph, start) {
+		if start == sc.Graph.Root && !g.LocalBranchExists(b.Name) && g.RemoteBranchExists(b.Name) {
+			// The trunk's lineage is every stack there is. Those known only
+			// from origin are somebody else's.
+			continue
+		}
 		sha, err := g.GetCommitSHA("refs/heads/" + b.Name)
 		if err != nil {
 			return nil, fmt.Errorf("resolve branch %q: %w", b.Name, err)

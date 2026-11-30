@@ -11,7 +11,7 @@ import (
 )
 
 func graphRepairCmd() *cobra.Command {
-	var dryRun bool
+	var dryRun, fromPRs bool
 	cmd := &cobra.Command{
 		Use:   "repair",
 		Short: "Correct the base and head recorded for the stack's branches",
@@ -23,10 +23,23 @@ graph is already right. --dry-run prints the corrections without writing them.
 
 Check out a branch of the stack first, and finish or abort any rebase. Other
 stacks are not looked at. When a branch and its parent have diverged and the
-original fork point cannot be told, it refuses instead of guessing.`,
+original fork point cannot be told, it refuses instead of guessing.
+
+With --from-prs it instead rebuilds stacks that st has no record of, such as
+those made before st pushed its metadata. It fetches, reads GitHub's open pull
+requests, and wherever one is based on another's branch, records that chain
+and pushes the metadata, so that every clone gets it. A pull request that is
+not part of a chain, or comes from a fork, is left out. What is already
+recorded stays; a pull request that disagrees with it is printed. No branch is
+changed, and it can be run from any branch. Needs a GitHub remote named origin
+and the GitHub CLI (gh), signed in.`,
 		Example: `st graph repair --dry-run
-st graph repair`,
+st graph repair
+st graph repair --from-prs`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if fromPRs {
+				return repairFromPRs(cmd.OutOrStdout(), dryRun)
+			}
 			g, gitRunner, printer, repoPath, err := getContext()
 			if err != nil {
 				return err
@@ -85,6 +98,7 @@ st graph repair`,
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&fromPRs, "from-prs", false, "Rebuild stacks that have no metadata from GitHub's open pull requests")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print the corrections without writing them")
 	return cmd
 }

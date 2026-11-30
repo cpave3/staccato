@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/cpave3/staccato/pkg/graph"
+	"github.com/cpave3/staccato/pkg/stackmeta"
 	"github.com/spf13/cobra"
 )
 
@@ -83,9 +84,8 @@ branches, so that another clone can fetch it.`,
 			// Configure fetch refspec if remote exists
 			hasRemote, _ := gitRunner.HasRemote()
 			if hasRemote {
-				refspec := "+refs/staccato/*:refs/staccato/*"
-				if !gitRunner.HasFetchRefspec("refs/staccato") {
-					gitRunner.AddFetchRefspec(refspec)
+				if !gitRunner.HasFetchRefspec(graph.SharedGraphRefPrefix) {
+					gitRunner.AddFetchRefspec(stackmeta.GraphsRefspec)
 				}
 			}
 
@@ -138,9 +138,8 @@ and stops fetching refs/staccato/*.`,
 			// Remove fetch refspec if remote exists
 			hasRemote, _ := sc.Git.HasRemote()
 			if hasRemote {
-				refspec := "+refs/staccato/*:refs/staccato/*"
-				if sc.Git.HasFetchRefspec("refs/staccato") {
-					sc.Git.RemoveFetchRefspec(refspec)
+				if sc.Git.HasFetchRefspec(graph.SharedGraphRefPrefix) {
+					sc.Git.RemoveFetchRefspec(stackmeta.GraphsRefspec)
 				}
 			}
 

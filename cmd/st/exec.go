@@ -151,6 +151,9 @@ st exec 'task build > "/tmp/build-$ST_EXEC_INDEX.log" 2>&1'`,
 			if err != nil {
 				return err
 			}
+			if err := ensureLineage(sc, ""); err != nil {
+				return err
+			}
 			result, err := stackexec.Run(sc, stackexec.Options{
 				Command:  shellCommand(args),
 				FailFast: failFast,

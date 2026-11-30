@@ -21,13 +21,17 @@ func syncCmd() *cobra.Command {
 		Short: "Fetch, drop merged branches, restack and push the stack",
 		Long: `Brings the stack up to date with the remote and publishes it:
 
-  1. fetches from origin, pruning remote branches that were deleted
-  2. fast-forwards the trunk to origin's
+  1. fetches from origin, with the stacks other clones pushed, pruning remote
+     branches that were deleted
+  2. fast-forwards the trunk to origin's, and moves the branches of the current
+     lineage that another clone published and this one did not change
   3. finds the branches whose pull request was merged, squash merges included,
      removes them from the stack and deletes them, and gives their children
      the merged branch's parent
   4. restacks the current lineage onto the updated trunk
-  5. pushes the branches of the current lineage, with --force-with-lease
+  5. pushes the branches of the current lineage, with --force-with-lease, each
+     together with its place in the stack (its metadata ref), and removes the
+     metadata of branches that left their stack
 
 --down stops after step 4, so nothing is pushed. --dry-run fetches and then
 prints what steps 2, 3 and 5 would do, without doing them.
@@ -36,7 +40,11 @@ If the restack stops on a conflict, resolve it, run 'st continue', then run
 'st sync' again to push. A merged branch that is checked out in another
 worktree is taken out of the stack but deleted only by a later sync.
 
-A branch whose push is refused (by a hook, a protected branch, a lease that
+On the trunk the lineage is every stack, of which only the branches this clone
+has are restacked and pushed.
+
+A branch that was changed both here and on origin is not pushed: st sync says
+so, and exits 1. A branch whose push is refused (by a hook, a protected branch, a lease that
 is out of date, or a proxy holding it for approval) does not stop the others
 from being pushed. After the summary, st sync prints a warning naming each
 such branch with git's reason, and then exits 1.
@@ -46,6 +54,7 @@ over:
 
   {
     "trunk_updated": true,
+    "updated_branches": [],
     "merged_branches": [],
     "restacked_count": 2,
     "pushed_branches": ["feature-core", "feature-api"],
@@ -152,22 +161,24 @@ st sync --json`,
 
 // syncReport is the JSON form of a sync's result.
 type syncReport struct {
-	TrunkUpdated   bool               `json:"trunk_updated"`
-	MergedBranches []string           `json:"merged_branches"`
-	RestackedCount int                `json:"restacked_count"`
-	PushedBranches []string           `json:"pushed_branches"`
-	FailedPushes   []stync.FailedPush `json:"failed_pushes"`
-	ConflictAt     string             `json:"conflict_at"`
+	TrunkUpdated    bool               `json:"trunk_updated"`
+	UpdatedBranches []string           `json:"updated_branches"`
+	MergedBranches  []string           `json:"merged_branches"`
+	RestackedCount  int                `json:"restacked_count"`
+	PushedBranches  []string           `json:"pushed_branches"`
+	FailedPushes    []stync.FailedPush `json:"failed_pushes"`
+	ConflictAt      string             `json:"conflict_at"`
 }
 
 func newSyncReport(result *stync.Result) syncReport {
 	return syncReport{
-		TrunkUpdated:   result.TrunkUpdated,
-		MergedBranches: nonNil(result.MergedBranches),
-		RestackedCount: result.RestackedCount,
-		PushedBranches: nonNil(result.PushedBranches),
-		FailedPushes:   nonNil(result.FailedPushes),
-		ConflictAt:     result.ConflictsAt,
+		TrunkUpdated:    result.TrunkUpdated,
+		UpdatedBranches: nonNil(result.UpdatedBranches),
+		MergedBranches:  nonNil(result.MergedBranches),
+		RestackedCount:  result.RestackedCount,
+		PushedBranches:  nonNil(result.PushedBranches),
+		FailedPushes:    nonNil(result.FailedPushes),
+		ConflictAt:      result.ConflictsAt,
 	}
 }
 
@@ -201,6 +212,15 @@ func printSyncResult(printer *output.Printer, root string, result *stync.Result)
 	if result.TrunkUpdated {
 		printer.SyncTrunkUpdated(root)
 	}
+	for _, notice := range result.Notices {
+		printer.Warning("%s", notice)
+	}
+	for _, branch := range result.UpdatedBranches {
+		printer.Println("Updated '%s' to origin's", branch)
+	}
+	for _, branch := range result.TakenOut {
+		printer.Println("'%s' was taken out of its stack in another clone; the branch is kept", branch)
+	}
 	for _, branch := range result.MergedBranches {
 		printer.SyncMergedDetected(branch)
 	}
@@ -230,6 +250,9 @@ func printSyncResult(printer *output.Printer, root string, result *stync.Result)
 
 	for _, branch := range result.PushedBranches {
 		printer.Info("Pushed: %s", branch)
+	}
+	for _, branch := range result.PrunedMetadata {
+		printer.Info("Removed from origin's stack metadata: %s", branch)
 	}
 
 	printer.SyncSummary(len(result.MergedBranches), result.RestackedCount, len(result.PushedBranches))

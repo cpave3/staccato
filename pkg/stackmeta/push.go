@@ -38,7 +38,11 @@ func (s *Store) PushBranch(name string, force bool) (metaErr, err error) {
 		return nil, s.recordPush(name, local)
 	}
 	reason := metaReason(atomicErr, ref)
-	if strings.Contains(reason, "(stale info)") {
+	if now, err := s.onRemote(ref); err != nil || now != r.fetched[name] {
+		if err != nil {
+			// The remote cannot be asked, so the push failed for want of it.
+			return nil, atomicErr
+		}
 		return nil, &git.PushError{Ref: name, Reason: fmt.Sprintf("origin's stack metadata for %s changed since it was fetched: run 'st sync' again", name)}
 	}
 	if err := s.git.Push(name, force); err != nil {
@@ -57,6 +61,16 @@ func (s *Store) PushBranch(name string, force bool) (metaErr, err error) {
 // lease lets a push replace ref only while origin has oid there ("" for no ref).
 func lease(ref, oid string) string {
 	return "--force-with-lease=" + ref + ":" + oid
+}
+
+// onRemote is the object origin has at ref now, or "".
+func (s *Store) onRemote(ref string) (string, error) {
+	out, err := s.git.Output(nil, "", "ls-remote", remote, ref)
+	if err != nil {
+		return "", err
+	}
+	oid, _, _ := strings.Cut(out, "\t")
+	return oid, nil
 }
 
 // metaReason is the line of a failed push that speaks of ref, or "".
@@ -122,12 +136,9 @@ func (s *Store) PushPending(skip map[string]bool) (updated, removed []string, fa
 		if skip[name] || local == r.fetched[name] || tracking == "" || r.tip(name) != tracking {
 			continue
 		}
-		if err := s.pushMeta(name, RefPrefix+name, r.fetched[name]); err != nil {
+		if err := s.PushMetadata(name); err != nil {
 			failures = append(failures, Failure{name, err})
 			continue
-		}
-		if err := s.recordPush(name, local); err != nil {
-			return nil, nil, nil, err
 		}
 		updated = append(updated, name)
 	}
@@ -143,6 +154,36 @@ func (s *Store) PushPending(skip map[string]bool) (updated, removed []string, fa
 		removed = append(removed, name)
 	}
 	return updated, removed, failures, s.forget(removed)
+}
+
+// PushMetadata pushes a branch's metadata without the branch. The metadata has
+// to describe the branch as it is on origin.
+func (s *Store) PushMetadata(name string) error {
+	r, err := s.readRefs()
+	if err != nil {
+		return err
+	}
+	local := r.local[name]
+	if local == "" {
+		return fmt.Errorf("%s has no metadata", name)
+	}
+	if local == r.fetched[name] {
+		return nil
+	}
+	if err := s.pushMeta(name, RefPrefix+name, r.fetched[name]); err != nil {
+		return err
+	}
+	synced, err := s.loadSynced()
+	if err != nil {
+		return err
+	}
+	a := synced[name]
+	a.Meta = local
+	synced[name] = a
+	if err := s.updateRefs(TrackingPrefix, map[string]string{name: local}); err != nil {
+		return err
+	}
+	return s.saveSynced(synced)
 }
 
 // pushMeta points origin's metadata ref for name at src ("" deletes it), if it

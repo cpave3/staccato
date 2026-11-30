@@ -4,10 +4,34 @@ import (
 	"fmt"
 
 	"github.com/cpave3/staccato/pkg/backup"
+	stcontext "github.com/cpave3/staccato/pkg/context"
+	"github.com/cpave3/staccato/pkg/git"
+	"github.com/cpave3/staccato/pkg/graph"
 	"github.com/cpave3/staccato/pkg/hooks"
+	"github.com/cpave3/staccato/pkg/output"
 	"github.com/cpave3/staccato/pkg/restack"
 	"github.com/spf13/cobra"
 )
+
+// takePublished moves the branches another clone published new commits of, and
+// this one did not change, to those commits. It uses what was last fetched.
+func takePublished(g *graph.Graph, gitRunner *git.Runner, repoPath string, printer *output.Printer, branches []string) error {
+	sc := stcontext.NewContext(g, gitRunner, repoPath)
+	updated, blocked, err := sc.Meta().TakePublished(branches)
+	if err != nil {
+		return err
+	}
+	for _, name := range updated {
+		printer.Println("Updated '%s' to origin's", name)
+	}
+	for _, b := range blocked {
+		printer.Warning("%s", b.Reason)
+	}
+	if len(updated) > 0 {
+		_, err = sc.Reconcile()
+	}
+	return err
+}
 
 func restackCmd() *cobra.Command {
 	var toCurrent bool
@@ -77,6 +101,10 @@ st restack --to-current`,
 				Branch:   currentBranch,
 			}); err != nil {
 				return fmt.Errorf("pre-restack hook: %w", err)
+			}
+
+			if err := takePublished(g, git, repoPath, printer, lineageBranches); err != nil {
+				return err
 			}
 
 			printer.RestackStart(currentBranch)

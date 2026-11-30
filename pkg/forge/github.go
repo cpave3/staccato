@@ -75,6 +75,40 @@ type ghPRItem struct {
 	} `json:"statusCheckRollup"`
 }
 
+// openPRLimit is far above the open pull requests of any repository st is for.
+const openPRLimit = "1000"
+
+func (g *GitHub) OpenPRs() ([]OpenPR, error) {
+	if err := checkGH(); err != nil {
+		return nil, err
+	}
+	cmd := exec.Command("gh", "pr", "list", "--state", "open", "--limit", openPRLimit,
+		"--json", "number,headRefName,baseRefName,isCrossRepository")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return nil, fmt.Errorf("failed to list pull requests: %s", msg)
+		}
+		return nil, fmt.Errorf("failed to list pull requests: %w", err)
+	}
+	var items []struct {
+		Number            int    `json:"number"`
+		HeadRefName       string `json:"headRefName"`
+		BaseRefName       string `json:"baseRefName"`
+		IsCrossRepository bool   `json:"isCrossRepository"`
+	}
+	if err := json.Unmarshal(out, &items); err != nil {
+		return nil, fmt.Errorf("failed to parse the pull request list: %w", err)
+	}
+	prs := make([]OpenPR, len(items))
+	for i, item := range items {
+		prs[i] = OpenPR{Number: item.Number, Head: item.HeadRefName, Base: item.BaseRefName, Fork: item.IsCrossRepository}
+	}
+	return prs, nil
+}
+
 func (g *GitHub) StackStatus(branches []string) (map[string]*PRStatusInfo, error) {
 	if err := checkGH(); err != nil {
 		return nil, err

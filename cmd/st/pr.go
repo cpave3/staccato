@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	stcontext "github.com/cpave3/staccato/pkg/context"
 	"github.com/cpave3/staccato/pkg/forge"
 	"github.com/cpave3/staccato/pkg/graph"
 	"github.com/cpave3/staccato/pkg/hooks"
@@ -45,7 +46,7 @@ and --description. --web opens the form in a browser instead.`,
 		Example: `st pr make --title "feat: add order API" --description "Adds the order API."
 st pr make --web`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			g, gitRunner, _, repoPath, err := getContext()
+			g, gitRunner, printer, repoPath, err := getContext()
 			if err != nil {
 				return err
 			}
@@ -67,8 +68,13 @@ st pr make --web`,
 
 			if !gitRunner.RemoteBranchExists(currentBranch) {
 				fmt.Printf("Branch '%s' has not been pushed — pushing now...\n", currentBranch)
-				if err := gitRunner.Push(currentBranch, false); err != nil {
+				sc := stcontext.NewContext(g, gitRunner, repoPath)
+				metaErr, err := sc.Meta().PushBranch(currentBranch, false)
+				if err != nil {
 					return fmt.Errorf("failed to push branch: %w", err)
+				}
+				if metaErr != nil {
+					printer.Warning("the branch was pushed without its stack metadata: %v", metaErr)
 				}
 			}
 

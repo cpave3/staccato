@@ -75,6 +75,10 @@ func Export(sc *stcontext.StaccatoContext, opts ExportOptions) (*Document, error
 		b := g.Branches[name]
 		tip, err := sc.Git.Run("rev-parse", "--verify", "-q", "refs/heads/"+name)
 		if err != nil {
+			// Known only from the remote, which is where it is exported from.
+			tip, err = sc.Git.Run("rev-parse", "--verify", "-q", "refs/remotes/"+remote+"/"+name)
+		}
+		if err != nil {
 			missing = append(missing, name)
 			continue
 		}
