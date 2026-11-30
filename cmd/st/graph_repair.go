@@ -27,7 +27,7 @@ original fork point cannot be told, it refuses instead of guessing.`,
 		Example: `st graph repair --dry-run
 st graph repair`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			g, gitRunner, _, repoPath, err := getContext()
+			g, gitRunner, printer, repoPath, err := getContext()
 			if err != nil {
 				return err
 			}
@@ -57,6 +57,9 @@ st graph repair`,
 				}
 			}
 			names := restack.GetStackBranches(g, current)
+			if err := ensureLocal(gitRunner, printer, append([]string{g.Root}, names...)); err != nil {
+				return err
+			}
 			sort.Strings(names)
 			type correction struct{ name, base, head string }
 			var corrections []correction

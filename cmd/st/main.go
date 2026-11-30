@@ -175,7 +175,7 @@ func warnDirtyTree(gitRunner *git.Runner, printer *output.Printer) {
 func getContext() (*graph.Graph, *git.Runner, *output.Printer, string, error) {
 	printer := output.NewPrinter(verbose)
 
-	sc, err := stcontext.Load("")
+	sc, err := loadStaccatoContext()
 	if err != nil {
 		return nil, nil, nil, "", err
 	}
@@ -186,7 +186,25 @@ func getContext() (*graph.Graph, *git.Runner, *output.Printer, string, error) {
 // loadStaccatoContext returns the full StaccatoContext (needed by commands that
 // use shared-mode features like IsShared/SharedRef).
 func loadStaccatoContext() (*stcontext.StaccatoContext, error) {
-	return stcontext.Load("")
+	sc, err := stcontext.Load("")
+	if err != nil {
+		return nil, err
+	}
+	// On standard error, so that JSON on standard output stays JSON.
+	for _, n := range sc.Notices {
+		fmt.Fprintf(os.Stderr, "Note: %s\n", n)
+	}
+	return sc, nil
+}
+
+// ensureLocal creates the branches a command is about to work on that this
+// clone knows only from origin.
+func ensureLocal(gitRunner *git.Runner, printer *output.Printer, names []string) error {
+	created, err := stcontext.EnsureLocal(gitRunner, names)
+	for _, name := range created {
+		printer.Info("Created %s from origin", name)
+	}
+	return err
 }
 
 // checkStaleness performs an offline check and prints a warning if local state is behind remote.

@@ -7,6 +7,7 @@ import (
 
 	"github.com/cpave3/staccato/pkg/git"
 	"github.com/cpave3/staccato/pkg/graph"
+	"github.com/cpave3/staccato/pkg/stackmeta"
 )
 
 // TrunkBranches are common trunk/root branch names that should be auto-detected as roots.
@@ -23,6 +24,13 @@ type StaccatoContext struct {
 	gitDir string
 	// sharedRef is the per-user ref path when in shared mode, or "" for local mode.
 	sharedRef string
+	// Notices are what Load has to tell the user.
+	Notices []string
+}
+
+// Meta returns the store of the per-branch metadata refs.
+func (sc *StaccatoContext) Meta() *stackmeta.Store {
+	return stackmeta.NewStore(sc.Git, sc.gitDir)
 }
 
 // GitDir returns the common git directory used for local graph storage.
@@ -95,8 +103,9 @@ func resolveSharedRef(gitRunner *git.Runner) string {
 	return ""
 }
 
-// Load discovers the git root (starting from repoPath, or cwd if empty)
-// and loads the stack graph from either the shared ref or local file.
+// Load discovers the git root (starting from repoPath, or cwd if empty),
+// loads the stack graph from either the shared ref or local file, and brings
+// it together with the stacks fetched from origin (see pkg/stackmeta).
 func Load(repoPath string) (*StaccatoContext, error) {
 	gitRunner := git.NewRunner(repoPath)
 	root, err := gitRunner.Run("rev-parse", "--show-toplevel")
@@ -111,51 +120,130 @@ func Load(repoPath string) (*StaccatoContext, error) {
 		return nil, fmt.Errorf("failed to resolve git directory: %w", err)
 	}
 
-	var g *graph.Graph
-	sharedRef := resolveSharedRef(gitRunner)
-
-	switch {
-	case sharedRef != "":
-		// Try per-user ref first, then legacy
-		readRef := sharedRef
-		if !gitRunner.RefExists(sharedRef) {
-			readRef = graph.SharedGraphRefLegacy
-		}
-		data, err := gitRunner.ReadBlobRef(readRef)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read shared graph ref: %w", err)
-		}
-		g = &graph.Graph{}
-		if err := json.Unmarshal(data, g); err != nil {
-			return nil, fmt.Errorf("failed to unmarshal shared graph: %w", err)
-		}
-		if g.Branches == nil {
-			g.Branches = make(map[string]*graph.Branch)
-		}
-
-	default:
-		graphPath := filepath.Join(gitDir, "stack", "graph.json")
-		g, err = graph.LoadGraph(graphPath)
-		if err != nil {
-			currentBranch, branchErr := gitRunner.GetCurrentBranch()
-			if branchErr != nil {
-				return nil, fmt.Errorf("failed to get current branch: %w", branchErr)
-			}
-			g = graph.NewGraph(currentBranch)
-		}
-	}
-
-	return &StaccatoContext{
-		Graph:     g,
+	sc := &StaccatoContext{
 		Git:       gitRunner,
 		RepoPath:  root,
 		gitDir:    gitDir,
-		sharedRef: sharedRef,
-	}, nil
+		sharedRef: resolveSharedRef(gitRunner),
+	}
+
+	stored, err := sc.stored()
+	if err != nil {
+		return nil, err
+	}
+	if sc.Graph = stored; stored == nil {
+		currentBranch, err := gitRunner.GetCurrentBranch()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get current branch: %w", err)
+		}
+		sc.Graph = graph.NewGraph(currentBranch)
+	}
+
+	// The graph is usable without the metadata, so trouble with it is told
+	// rather than returned.
+	if err := sc.loadMeta(stored == nil); err != nil {
+		sc.notice("stack metadata could not be read: %v", err)
+	}
+	return sc, nil
 }
 
-// Save persists the graph to either the shared ref or local file.
+func (sc *StaccatoContext) notice(format string, args ...any) {
+	sc.Notices = append(sc.Notices, fmt.Sprintf(format, args...))
+}
+
+// loadMeta sets this clone up to fetch metadata, the first time, and
+// reconciles the graph with it.
+func (sc *StaccatoContext) loadMeta(newGraph bool) error {
+	added, err := sc.Meta().Setup()
+	if err != nil {
+		return err
+	}
+	if added {
+		sc.notice("st now fetches stack metadata (%s*) from origin, so that stacks built in other clones appear here", stackmeta.RefPrefix)
+		if err := sc.Meta().FetchOnce(); err != nil {
+			sc.notice("the stacks on origin could not be fetched now; run 'git fetch' to get them")
+		}
+	}
+	if newGraph {
+		trunk, err := sc.Meta().Trunk(sc.Graph.Root)
+		if err != nil {
+			return err
+		}
+		sc.Graph.Root = trunk
+	}
+	report, err := sc.Reconcile()
+	if err != nil {
+		return err
+	}
+	for _, n := range report.Notices {
+		sc.notice("%s", n)
+	}
+	return nil
+}
+
+// Reconcile brings the graph together with the metadata refs and stores it if
+// that changed it.
+func (sc *StaccatoContext) Reconcile() (*stackmeta.Report, error) {
+	report, err := sc.Meta().Reconcile(sc.Graph)
+	if err != nil {
+		return nil, err
+	}
+	if report.Changed {
+		if err := sc.write(); err != nil {
+			return nil, err
+		}
+	}
+	return report, nil
+}
+
+func (sc *StaccatoContext) localPath() string {
+	return filepath.Join(sc.gitDir, "stack", "graph.json")
+}
+
+// stored returns the graph as last saved, or nil when there is none.
+func (sc *StaccatoContext) stored() (*graph.Graph, error) {
+	if sc.sharedRef == "" {
+		g, err := graph.LoadGraph(sc.localPath())
+		if err != nil {
+			return nil, nil
+		}
+		return g, nil
+	}
+	// Try per-user ref first, then legacy
+	readRef := sc.sharedRef
+	if !sc.Git.RefExists(readRef) {
+		readRef = graph.SharedGraphRefLegacy
+	}
+	data, err := sc.Git.ReadBlobRef(readRef)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read shared graph ref: %w", err)
+	}
+	g := &graph.Graph{}
+	if err := json.Unmarshal(data, g); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal shared graph: %w", err)
+	}
+	if g.Branches == nil {
+		g.Branches = make(map[string]*graph.Branch)
+	}
+	return g, nil
+}
+
+// Save persists the graph to either the shared ref or local file, and the
+// metadata of every branch whose place in its stack changed to its ref.
 func (sc *StaccatoContext) Save() error {
+	before, err := sc.stored()
+	if err != nil {
+		// The shared ref may be gone (a fetch can prune it); it is rewritten.
+		before = nil
+	}
+	if err := sc.Meta().Save(before, sc.Graph); err != nil {
+		return err
+	}
+	return sc.write()
+}
+
+// write persists the graph alone.
+func (sc *StaccatoContext) write() error {
 	if sc.sharedRef != "" {
 		// Increment version on each shared save for reconciliation ordering.
 		sc.Graph.Version++
@@ -172,6 +260,26 @@ func (sc *StaccatoContext) Save() error {
 		}
 		return nil
 	}
-	graphPath := filepath.Join(sc.gitDir, "stack", "graph.json")
-	return sc.Graph.Save(graphPath)
+	return sc.Graph.Save(sc.localPath())
+}
+
+// EnsureLocal creates the named branches that this clone knows only from
+// origin, each tracking its remote branch, and returns the ones it created.
+func (sc *StaccatoContext) EnsureLocal(names []string) ([]string, error) {
+	return EnsureLocal(sc.Git, names)
+}
+
+// EnsureLocal is StaccatoContext.EnsureLocal for callers without a context.
+func EnsureLocal(r *git.Runner, names []string) ([]string, error) {
+	var created []string
+	for _, name := range names {
+		if r.LocalBranchExists(name) || !r.RemoteBranchExists(name) {
+			continue
+		}
+		if _, err := r.Run("branch", "--track", name, "refs/remotes/origin/"+name); err != nil {
+			return created, fmt.Errorf("failed to create '%s' from origin: %w", name, err)
+		}
+		created = append(created, name)
+	}
+	return created, nil
 }

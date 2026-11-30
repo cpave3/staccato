@@ -1,0 +1,217 @@
+package stackmeta
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/cpave3/staccato/pkg/git"
+)
+
+// PushBranch pushes a branch to origin together with its metadata, atomically:
+// both arrive or neither does. Metadata that changed on origin since the last
+// fetch makes it fail, so that another clone's edit is not overwritten unseen.
+//
+// When origin takes the branch but not the metadata (it refuses the ref, or
+// cannot push atomically), the branch is pushed alone and metaErr says why the
+// metadata was not.
+func (s *Store) PushBranch(name string, force bool) (metaErr, err error) {
+	r, err := s.readRefs()
+	if err != nil {
+		return nil, err
+	}
+	ref, local := RefPrefix+name, r.local[name]
+	if local == "" || local == r.fetched[name] {
+		if err := s.git.Push(name, force); err != nil {
+			return nil, err
+		}
+		return nil, s.recordPush(name, local)
+	}
+
+	args := []string{"--atomic", "-u", lease(ref, r.fetched[name])}
+	if force {
+		args = append(args, "--force-with-lease")
+	}
+	args = append(args, remote, name, ref+":"+ref)
+	atomicErr := s.git.PushArgs(name, args...)
+	if atomicErr == nil {
+		return nil, s.recordPush(name, local)
+	}
+	reason := metaReason(atomicErr, ref)
+	if strings.Contains(reason, "(stale info)") {
+		return nil, &git.PushError{Ref: name, Reason: fmt.Sprintf("origin's stack metadata for %s changed since it was fetched: run 'st sync' again", name)}
+	}
+	if err := s.git.Push(name, force); err != nil {
+		return nil, err
+	}
+	if err := s.recordPush(name, ""); err != nil {
+		return nil, err
+	}
+	var pushErr *git.PushError
+	if errors.As(atomicErr, &pushErr) && reason != "" {
+		return &git.PushError{Ref: ref, Reason: reason, Output: pushErr.Output}, nil
+	}
+	return atomicErr, nil
+}
+
+// lease lets a push replace ref only while origin has oid there ("" for no ref).
+func lease(ref, oid string) string {
+	return "--force-with-lease=" + ref + ":" + oid
+}
+
+// metaReason is the line of a failed push that speaks of ref, or "".
+func metaReason(err error, ref string) string {
+	var pushErr *git.PushError
+	if !errors.As(err, &pushErr) {
+		return ""
+	}
+	for _, line := range strings.Split(pushErr.Output, "\n") {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "!") && strings.Contains(line, " "+ref+" ") {
+			return line
+		}
+	}
+	return ""
+}
+
+// recordPush notes that origin now has the branch's local commit and, unless
+// meta is "", that metadata.
+func (s *Store) recordPush(name, meta string) error {
+	r, err := s.readRefs()
+	if err != nil {
+		return err
+	}
+	synced, err := s.loadSynced()
+	if err != nil {
+		return err
+	}
+	a := synced[name]
+	a.Head = r.heads[name]
+	if meta != "" {
+		a.Meta = meta
+		if r.fetched[name] != meta {
+			if err := s.updateRefs(TrackingPrefix, map[string]string{name: meta}); err != nil {
+				return err
+			}
+		}
+	}
+	synced[name] = a
+	return s.saveSynced(synced)
+}
+
+// Failure is metadata that could not be pushed.
+type Failure struct {
+	Branch string
+	Err    error
+}
+
+// PushPending publishes the metadata edits that need no branch pushed: the
+// metadata of branches origin has at the same commit, and the removal of
+// branches taken out of their stack here. It returns the branches updated and
+// removed on origin. Branches in skip are left for another time.
+func (s *Store) PushPending(skip map[string]bool) (updated, removed []string, failures []Failure, err error) {
+	r, err := s.readRefs()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	synced, err := s.loadSynced()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, name := range sortedKeys(r.local) {
+		local, tracking := r.local[name], r.tracking[name]
+		if skip[name] || local == r.fetched[name] || tracking == "" || r.tip(name) != tracking {
+			continue
+		}
+		if err := s.pushMeta(name, RefPrefix+name, r.fetched[name]); err != nil {
+			failures = append(failures, Failure{name, err})
+			continue
+		}
+		if err := s.recordPush(name, local); err != nil {
+			return nil, nil, nil, err
+		}
+		updated = append(updated, name)
+	}
+	for _, name := range sortedKeys(r.fetched) {
+		// Metadata never held here was not removed here.
+		if r.local[name] != "" || synced[name].Meta == "" {
+			continue
+		}
+		if err := s.pushMeta(name, "", r.fetched[name]); err != nil {
+			failures = append(failures, Failure{name, err})
+			continue
+		}
+		removed = append(removed, name)
+	}
+	return updated, removed, failures, s.forget(removed)
+}
+
+// pushMeta points origin's metadata ref for name at src ("" deletes it), if it
+// still is at expected.
+func (s *Store) pushMeta(name, src, expected string) error {
+	ref := RefPrefix + name
+	return s.git.PushArgs(ref, lease(ref, expected), remote, src+":"+ref)
+}
+
+// forget drops what is recorded of branches whose metadata is gone everywhere.
+func (s *Store) forget(names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	r, err := s.readRefs()
+	if err != nil {
+		return err
+	}
+	synced, err := s.loadSynced()
+	if err != nil {
+		return err
+	}
+	changes := map[string]string{}
+	for _, name := range names {
+		if r.fetched[name] != "" {
+			changes[name] = ""
+		}
+		delete(synced, name)
+	}
+	if err := s.updateRefs(TrackingPrefix, changes); err != nil {
+		return err
+	}
+	return s.saveSynced(synced)
+}
+
+// Orphans returns the branches of names that exist neither here nor on origin
+// although origin has metadata for them: merged and deleted by someone without
+// st. It asks origin, because a clone need not track every branch.
+func (s *Store) Orphans(names []string) ([]string, error) {
+	r, err := s.readRefs()
+	if err != nil {
+		return nil, err
+	}
+	var candidates []string
+	args := []string{"ls-remote", "--heads", remote}
+	for _, name := range names {
+		if r.fetched[name] != "" && r.tip(name) == "" {
+			candidates = append(candidates, name)
+			args = append(args, "refs/heads/"+name)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	out, err := s.git.Output(nil, "", args...)
+	if err != nil {
+		return nil, err
+	}
+	onRemote := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		if _, ref, ok := strings.Cut(line, "\t"); ok {
+			onRemote[strings.TrimPrefix(ref, "refs/heads/")] = true
+		}
+	}
+	var orphans []string
+	for _, name := range candidates {
+		if !onRemote[name] {
+			orphans = append(orphans, name)
+		}
+	}
+	return orphans, nil
+}

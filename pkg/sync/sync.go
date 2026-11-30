@@ -13,6 +13,7 @@ import (
 	"github.com/cpave3/staccato/pkg/git"
 	"github.com/cpave3/staccato/pkg/graph"
 	"github.com/cpave3/staccato/pkg/restack"
+	"github.com/cpave3/staccato/pkg/stackmeta"
 )
 
 // Options controls sync behavior.
@@ -31,6 +32,10 @@ type Result struct {
 	RestackedCount           int
 	Conflicts                bool
 	ConflictsAt              string
+	UpdatedBranches          []string // moved to what another clone published
+	TakenOut                 []string // taken out of their stack in another clone
+	PrunedMetadata           []string // branches whose metadata was removed from origin
+	Notices                  []string
 	StashedFromBranch        string // non-empty if we stashed uncommitted changes from a merged branch
 	DeferredBranchDeletions  []string
 	CompletedBranchDeletions []string
@@ -71,7 +76,6 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 	}
 
 	originalBranch, _ := gitRunner.GetCurrentBranch()
-	activeLineage := restack.GetLineage(g, originalBranch)
 
 	// 1. Fetch with prune
 	if err := gitRunner.FetchPrune(); err != nil {
@@ -94,7 +98,23 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 		reconcileSharedGraph(g, sc.SharedRef(), gitRunner)
 	}
 
+	// Take the stacks other clones published. This follows the shared graph,
+	// which leaves out branches this clone does not have.
+	report, err := sc.Reconcile()
+	if err != nil {
+		return result, fmt.Errorf("failed to read the stack metadata: %w", err)
+	}
+	result.Notices = report.Notices
+
 	trunk := g.Root
+	if originalBranch != trunk {
+		if _, tracked := g.GetBranch(originalBranch); tracked && !opts.DryRun {
+			if _, err := sc.EnsureLocal(restack.GetLineage(g, originalBranch)); err != nil {
+				return result, err
+			}
+		}
+	}
+	activeLineage := localLineage(sc, originalBranch)
 
 	// Dry-run: report what would happen without making changes
 	if opts.DryRun {
@@ -115,8 +135,7 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 		result.MergedBranches = merged
 
 		if !opts.DownOnly {
-			remaining := restack.GetLineage(g, originalBranch)
-			for _, branch := range remaining {
+			for _, branch := range activeLineage {
 				if branch == trunk {
 					continue
 				}
@@ -140,6 +159,20 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 				trunkAfter, _ := gitRunner.GetCommitSHA(trunk)
 				result.TrunkUpdated = trunkAfter != trunkBefore
 			}
+		}
+	}
+
+	// Branches another clone moved and this one did not change come first, so
+	// that nothing below works on, or pushes, outdated commits.
+	updated, blocked, err := sc.Meta().TakePublished(activeLineage)
+	if err != nil {
+		return result, err
+	}
+	result.UpdatedBranches = updated
+	if len(updated) > 0 {
+		// Their recorded bases fit them now.
+		if _, err := sc.Reconcile(); err != nil {
+			return result, err
 		}
 	}
 
@@ -187,8 +220,28 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 		}
 	}
 
+	// Taken out of the graph, but not merged: detached or deleted elsewhere.
+	for _, branch := range report.Gone {
+		if b, tracked := g.GetBranch(branch); tracked {
+			g.ReparentChildren(branch, b.Parent)
+			g.RemoveBranch(branch)
+			result.TakenOut = append(result.TakenOut, branch)
+		}
+	}
+
+	// Merged and deleted on the remote, and not in this clone either.
+	orphans, err := sc.Meta().Orphans(trackedNames(g))
+	if err != nil {
+		return result, fmt.Errorf("failed to look for branches deleted on origin: %w", err)
+	}
+	for _, branch := range orphans {
+		b, _ := g.GetBranch(branch)
+		g.ReparentChildren(branch, b.Parent)
+		g.RemoveBranch(branch)
+	}
+
 	// 5. Save graph if branches were removed
-	if len(merged) > 0 {
+	if len(merged)+len(result.TakenOut)+len(orphans) > 0 {
 		if err := sc.Save(); err != nil {
 			return nil, fmt.Errorf("failed to save graph: %w", err)
 		}
@@ -228,18 +281,14 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 		sc.Save()
 	}
 
-	// 7. Push remaining branches
-	remaining := restack.GetLineage(g, originalBranch)
+	// 7. Push remaining branches, each with its metadata, then the metadata
+	// that changed without a branch to push.
+	for _, b := range blocked {
+		result.FailedPushes = append(result.FailedPushes, FailedPush{Branch: b.Branch, Reason: b.Reason})
+	}
 	if !opts.DownOnly {
-		for _, branch := range remaining {
-			if branch == trunk {
-				continue
-			}
-			if err := gitRunner.Push(branch, true); err != nil {
-				result.FailedPushes = append(result.FailedPushes, pushFailure(branch, err))
-				continue
-			}
-			result.PushedBranches = append(result.PushedBranches, branch)
+		if err := pushAll(sc, result, localLineage(sc, originalBranch), blocked); err != nil {
+			return result, err
 		}
 	}
 
@@ -259,6 +308,61 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 	}
 
 	return result, nil
+}
+
+// localLineage is branch's lineage, as far as this clone has its branches: the
+// trunk's lineage is every stack there is, other people's included.
+func localLineage(sc *stcontext.StaccatoContext, branch string) []string {
+	var local []string
+	for _, name := range restack.GetLineage(sc.Graph, branch) {
+		if name == sc.Graph.Root || sc.Git.LocalBranchExists(name) {
+			local = append(local, name)
+		}
+	}
+	return local
+}
+
+func trackedNames(g *graph.Graph) []string {
+	names := make([]string, 0, len(g.Branches))
+	for name := range g.Branches {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// pushAll pushes the branches of lineage with their metadata, then whatever
+// metadata is left to publish or remove.
+func pushAll(sc *stcontext.StaccatoContext, result *Result, lineage []string, blocked []stackmeta.Blocked) error {
+	skip := map[string]bool{sc.Graph.Root: true}
+	for _, b := range blocked {
+		skip[b.Branch] = true
+	}
+	failed := map[string]bool{}
+	for _, branch := range lineage {
+		if skip[branch] {
+			continue
+		}
+		metaErr, err := sc.Meta().PushBranch(branch, true)
+		if err != nil {
+			result.FailedPushes = append(result.FailedPushes, pushFailure(branch, err))
+			continue
+		}
+		result.PushedBranches = append(result.PushedBranches, branch)
+		if metaErr != nil {
+			failed[branch] = true
+			result.FailedPushes = append(result.FailedPushes, pushFailure(stackmeta.RefPrefix+branch, metaErr))
+		}
+	}
+	_, removed, failures, err := sc.Meta().PushPending(failed)
+	if err != nil {
+		return err
+	}
+	result.PrunedMetadata = removed
+	for _, f := range failures {
+		result.FailedPushes = append(result.FailedPushes, pushFailure(stackmeta.RefPrefix+f.Branch, f.Err))
+	}
+	return nil
 }
 
 func appendUnique(values []string, additions ...string) []string {
@@ -376,7 +480,7 @@ func DetectMergedBranches(g *graph.Graph, gitRunner *git.Runner, trunk string) (
 	var merged []string
 	for _, branch := range sorted {
 		b, exists := g.GetBranch(branch)
-		if !exists {
+		if !exists || !gitRunner.LocalBranchExists(branch) {
 			continue
 		}
 

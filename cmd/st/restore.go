@@ -74,7 +74,7 @@ st restore --all`,
 						continue
 					}
 					b, exists := g.GetBranch(branch)
-					if !exists {
+					if !exists || !git.LocalBranchExists(branch) {
 						continue
 					}
 					base, head, err := repairedBranch(git, branch, b)

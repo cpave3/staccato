@@ -1,0 +1,321 @@
+package stackmeta
+
+import (
+	"fmt"
+	"maps"
+
+	"github.com/cpave3/staccato/pkg/graph"
+)
+
+// Report is what Reconcile found and did.
+type Report struct {
+	// Changed: the graph was changed and has to be stored.
+	Changed bool
+	// Notices are for the user: changes that were not applied, and why.
+	Notices []string
+	// Gone are branches whose metadata was deleted on origin while this clone
+	// still has the branch: merged, deleted or detached in another clone.
+	Gone []string
+}
+
+// pending is metadata waiting to be put into the graph.
+type pending struct {
+	oid     string
+	entry   Entry
+	fetched bool
+}
+
+// Reconcile brings g, the local metadata and origin's fetched metadata
+// together. A branch of g without metadata is given some. Origin's metadata is
+// taken for every branch this clone has not edited since the two last agreed;
+// for the others the local edit stays, and one that origin contradicts is
+// reported. It touches no branch.
+func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
+	r, err := s.readRefs()
+	if err != nil {
+		return nil, err
+	}
+	synced, err := s.loadSynced()
+	if err != nil {
+		return nil, err
+	}
+	syncedBefore := maps.Clone(synced)
+	report := &Report{}
+	changes := map[string]string{}
+	setLocal := func(name, oid string) {
+		r.local[name] = oid
+		changes[name] = oid
+		if oid == "" {
+			delete(r.local, name)
+		}
+	}
+	setMeta := func(name, oid string) {
+		a := synced[name]
+		a.Meta = oid
+		synced[name] = a
+	}
+
+	// The graph of an earlier st, or of an import, has no metadata yet.
+	for _, name := range sortedKeys(g.Branches) {
+		if r.local[name] != "" {
+			continue
+		}
+		oid, err := s.hash(g.Branches[name], g.Root)
+		if err != nil {
+			return nil, err
+		}
+		setLocal(name, oid)
+	}
+
+	entries, unreadable, err := s.readEntries(r)
+	if err != nil {
+		return nil, err
+	}
+
+	names := map[string]bool{}
+	for _, m := range []map[string]string{r.local, r.fetched} {
+		for name := range m {
+			names[name] = true
+		}
+	}
+	for name := range synced {
+		names[name] = true
+	}
+
+	todo := map[string]pending{}
+	var gone []string
+	for _, name := range sortedKeys(names) {
+		local, fetched, base := r.local[name], r.fetched[name], synced[name].Meta
+		_, inGraph := g.Branches[name]
+		// want puts metadata in the graph if it can be read.
+		want := func(oid string, isFetched bool) {
+			if reason, bad := unreadable[oid]; bad {
+				if isFetched {
+					report.Notices = append(report.Notices, fmt.Sprintf("the stack metadata of '%s' on origin %s; it was not applied", name, reason))
+				}
+				return
+			}
+			todo[name] = pending{oid, entries[oid], isFetched}
+		}
+		switch {
+		case local == fetched && local == "":
+			delete(synced, name)
+		case local == fetched:
+			setMeta(name, local)
+			if !inGraph {
+				want(local, false)
+			}
+		case fetched == "" && base != "" && local == base:
+			if r.heads[name] == "" {
+				gone = append(gone, name)
+			} else {
+				report.Gone = append(report.Gone, name)
+				if !inGraph {
+					want(local, false)
+				}
+			}
+		case fetched == "":
+			// Not on origin yet, or edited here since origin dropped it.
+			setMeta(name, "")
+			if !inGraph {
+				want(local, false)
+			}
+		case local == "" && base == "":
+			want(fetched, true)
+		case local == "":
+			if fetched != base {
+				report.Notices = append(report.Notices, fmt.Sprintf("'%s' was taken out of its stack here, but changed on origin; 'st sync' will remove it there", name))
+			}
+		case fetched == base:
+			// An edit made here that is not pushed yet.
+			if !inGraph {
+				want(local, false)
+			}
+		case local == base:
+			want(fetched, true)
+		default:
+			mine, theirs := entries[local], entries[fetched]
+			_, badMine := unreadable[local]
+			_, badTheirs := unreadable[fetched]
+			switch {
+			case badTheirs:
+				want(fetched, true)
+			case badMine:
+				// Nothing to compare: what is here stays.
+			case mine.Parent == theirs.Parent && mine.Trunk == theirs.Trunk:
+				// The same stack, restacked on both sides. Origin's base goes
+				// with origin's commits.
+				if r.heads[name] == "" || r.heads[name] == r.tracking[name] {
+					want(fetched, true)
+				}
+			default:
+				report.Notices = append(report.Notices, fmt.Sprintf(
+					"'%s' was stacked on '%s' here and on '%s' on origin: keeping yours, which 'st sync' will push (to take origin's: st move --onto %s)",
+					name, mine.Parent, theirs.Parent, theirs.Parent))
+			}
+		}
+	}
+
+	applied, moved := s.apply(g, todo)
+	for _, name := range applied {
+		p := todo[name]
+		if r.local[name] != p.oid {
+			setLocal(name, p.oid)
+		}
+		if p.fetched {
+			setMeta(name, p.oid)
+		}
+		report.Changed = report.Changed || moved[name]
+	}
+
+	for _, name := range gone {
+		b, ok := g.Branches[name]
+		if ok {
+			children := g.GetChildren(name)
+			g.ReparentChildren(name, b.Parent)
+			g.RemoveBranch(name)
+			for _, child := range children {
+				oid, err := s.hash(child, g.Root)
+				if err != nil {
+					return nil, err
+				}
+				setLocal(child.Name, oid)
+			}
+			report.Changed = true
+		}
+		setLocal(name, "")
+		delete(synced, name)
+	}
+
+	fresh := map[string]bool{}
+	for _, name := range applied {
+		fresh[name] = true
+	}
+	for _, name := range sortedKeys(g.Branches) {
+		if s.settle(g, name, r, entries, fresh[name]) {
+			report.Changed = true
+		}
+		if tip := r.heads[name]; tip != "" && tip == r.tracking[name] {
+			a := synced[name]
+			a.Head = tip
+			synced[name] = a
+		}
+	}
+
+	if err := s.updateRefs(RefPrefix, changes); err != nil {
+		return nil, err
+	}
+	if !maps.Equal(synced, syncedBefore) {
+		if err := s.saveSynced(synced); err != nil {
+			return nil, err
+		}
+	}
+	return report, nil
+}
+
+// readEntries decodes every metadata blob. The second map says why a blob
+// could not be read.
+func (s *Store) readEntries(r refs) (map[string]Entry, map[string]string, error) {
+	oids := map[string]bool{}
+	for _, m := range []map[string]string{r.local, r.fetched} {
+		for _, oid := range m {
+			oids[oid] = true
+		}
+	}
+	blobs, err := s.readBlobs(sortedKeys(oids))
+	if err != nil {
+		return nil, nil, err
+	}
+	entries, unreadable := map[string]Entry{}, map[string]string{}
+	for oid := range oids {
+		data, ok := blobs[oid]
+		if !ok {
+			unreadable[oid] = "is not a metadata document"
+			continue
+		}
+		e, err := decode(data)
+		if err != nil {
+			unreadable[oid] = err.Error()
+			continue
+		}
+		entries[oid] = e
+	}
+	return entries, unreadable, nil
+}
+
+// apply puts the pending metadata into g, parents before children, leaving
+// out what has no parent in g, would make a cycle, or is a stack on another
+// trunk. It returns the branches applied and those whose place changed.
+func (s *Store) apply(g *graph.Graph, todo map[string]pending) ([]string, map[string]bool) {
+	var applied []string
+	moved := map[string]bool{}
+	done := map[string]bool{}
+	for progress := true; progress; {
+		progress = false
+		for _, name := range sortedKeys(todo) {
+			if done[name] || name == g.Root {
+				continue
+			}
+			e := todo[name].entry
+			if _, stacked := g.Branches[e.Trunk]; e.Trunk != g.Root && !stacked {
+				continue
+			}
+			if _, ok := g.Branches[e.Parent]; e.Parent != g.Root && !ok {
+				continue
+			}
+			if g.ValidateNoCycle(name, e.Parent) != nil {
+				continue
+			}
+			b, ok := g.Branches[name]
+			if !ok {
+				g.AddBranch(name, e.Parent, e.Base, "")
+				moved[name] = true
+			} else if b.Parent != e.Parent {
+				b.Parent = e.Parent
+				moved[name] = true
+			}
+			done[name], progress = true, true
+			applied = append(applied, name)
+		}
+	}
+	return applied, moved
+}
+
+// settle makes the graph's base and head for a branch fit the commits this
+// clone has. Metadata can arrive before the commits it describes: until the
+// branch catches up, the graph keeps a base that is in the branch. It reports
+// whether the graph changed.
+func (s *Store) settle(g *graph.Graph, name string, r refs, entries map[string]Entry, fresh bool) bool {
+	b := g.Branches[name]
+	before := *b
+	e, ok := entries[r.local[name]]
+	head := r.heads[name]
+	if fresh || b.HeadSHA == "" {
+		b.HeadSHA = r.tip(name)
+	}
+	if ok && b.BaseSHA != e.Base {
+		switch {
+		case head == "":
+			b.BaseSHA = e.Base
+		case s.contains(head, e.Base):
+			if fresh || s.contains(e.Base, b.BaseSHA) || !s.contains(head, b.BaseSHA) {
+				b.BaseSHA = e.Base
+			}
+		case fresh && !s.contains(head, b.BaseSHA):
+			if base, err := s.git.GetMergeBase(head, e.Base); err == nil {
+				b.BaseSHA = base
+			}
+		}
+	} else if ok && fresh && head != "" && !s.contains(head, b.BaseSHA) {
+		if base, err := s.git.GetMergeBase(head, b.BaseSHA); err == nil {
+			b.BaseSHA = base
+		}
+	}
+	return *b != before
+}
+
+// contains reports whether commit has ancestor in its history.
+func (s *Store) contains(commit, ancestor string) bool {
+	ok, err := s.git.IsAncestor(ancestor, commit)
+	return err == nil && ok
+}

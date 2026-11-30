@@ -54,6 +54,10 @@ st restack --to-current`,
 			// Get only the current lineage (not all branches under root)
 			lineageBranches := restack.GetLineage(g, currentBranch)
 
+			if err := ensureLocal(git, printer, lineageBranches); err != nil {
+				return err
+			}
+
 			// Check if we're at the tip
 			if !restack.IsBranchAtTip(g, currentBranch) {
 				if !toCurrent {

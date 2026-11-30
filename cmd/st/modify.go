@@ -86,6 +86,9 @@ st modify --message "feat: add order API"`,
 			downstream := restack.GetDownstreamBranches(g, currentBranch)
 			if len(downstream) > 0 {
 				allBranches := append([]string{currentBranch}, downstream...)
+				if err := ensureLocal(gitRunner, printer, append([]string{b.Parent}, allBranches...)); err != nil {
+					return err
+				}
 				backupMgr := backup.NewManager(gitRunner, repoPath)
 				engine := restack.NewEngine(gitRunner, backupMgr)
 				result, restackErr := engine.RestackLineage(g, currentBranch, allBranches)
