@@ -36,9 +36,22 @@ If the restack stops on a conflict, resolve it, run 'st continue', then run
 'st sync' again to push. A merged branch that is checked out in another
 worktree is taken out of the stack but deleted only by a later sync.
 
-A branch whose push is refused (by a hook, a protected branch, a lease that
-is out of date, or a proxy holding it for approval) does not stop the others
-from being pushed. After the summary, st sync prints a warning naming each
+On the trunk the lineage is every stack, of which only the branches this clone
+has are restacked and pushed.
+
+In a clone that publishes its stacks ('st graph publish') it also takes the
+stacks other clones pushed, moves the branches of the lineage that another clone
+changed and this one did not, and creates branches of the lineage that only
+origin has. Each branch is pushed together with its place in the stack (its
+metadata ref), and the metadata of branches that left their stack is removed. A
+branch merged elsewhere in a later version than the one here leaves the stack,
+but is not deleted. A branch that was changed both here and on origin is left as
+it is, and so are the branches stacked on it: st sync does not restack or push
+them, says so, and exits 1.
+
+A branch whose push is refused (by a hook, a protected branch,
+a lease that is out of date, or a proxy holding it for approval) does not stop
+the others from being pushed. After the summary, st sync prints a warning naming each
 such branch with git's reason, and then exits 1.
 
 With --json, st sync prints only a JSON object on standard output once it is
@@ -46,6 +59,7 @@ over:
 
   {
     "trunk_updated": true,
+    "updated_branches": [],
     "merged_branches": [],
     "restacked_count": 2,
     "pushed_branches": ["feature-core", "feature-api"],
@@ -53,7 +67,8 @@ over:
       {"branch": "feature-ui",
        "reason": "! [remote rejected] feature-ui -> feature-ui (pending ap-1)"}
     ],
-    "conflict_at": ""
+    "conflict_at": "",
+    "notices": []
   }
 
 Every list is present, and empty when there is nothing in it. With --dry-run,
@@ -113,7 +128,7 @@ st sync --json`,
 			}
 
 			if result != nil && !asJSON {
-				printSyncResult(printer, g.Root, result)
+				printSyncResult(printer, g.Root, result, err == nil)
 			}
 
 			if err != nil {
@@ -152,22 +167,26 @@ st sync --json`,
 
 // syncReport is the JSON form of a sync's result.
 type syncReport struct {
-	TrunkUpdated   bool               `json:"trunk_updated"`
-	MergedBranches []string           `json:"merged_branches"`
-	RestackedCount int                `json:"restacked_count"`
-	PushedBranches []string           `json:"pushed_branches"`
-	FailedPushes   []stync.FailedPush `json:"failed_pushes"`
-	ConflictAt     string             `json:"conflict_at"`
+	TrunkUpdated    bool               `json:"trunk_updated"`
+	UpdatedBranches []string           `json:"updated_branches"`
+	MergedBranches  []string           `json:"merged_branches"`
+	RestackedCount  int                `json:"restacked_count"`
+	PushedBranches  []string           `json:"pushed_branches"`
+	FailedPushes    []stync.FailedPush `json:"failed_pushes"`
+	ConflictAt      string             `json:"conflict_at"`
+	Notices         []string           `json:"notices"`
 }
 
 func newSyncReport(result *stync.Result) syncReport {
 	return syncReport{
-		TrunkUpdated:   result.TrunkUpdated,
-		MergedBranches: nonNil(result.MergedBranches),
-		RestackedCount: result.RestackedCount,
-		PushedBranches: nonNil(result.PushedBranches),
-		FailedPushes:   nonNil(result.FailedPushes),
-		ConflictAt:     result.ConflictsAt,
+		TrunkUpdated:    result.TrunkUpdated,
+		UpdatedBranches: nonNil(result.UpdatedBranches),
+		MergedBranches:  nonNil(result.MergedBranches),
+		RestackedCount:  result.RestackedCount,
+		PushedBranches:  nonNil(result.PushedBranches),
+		FailedPushes:    nonNil(result.FailedPushes),
+		ConflictAt:      result.ConflictsAt,
+		Notices:         append(nonNil(result.Notices), leftStacks(result)...),
 	}
 }
 
@@ -197,9 +216,30 @@ func printDryRun(root string, result *stync.Result) {
 	}
 }
 
-func printSyncResult(printer *output.Printer, root string, result *stync.Result) {
+// leftStacks tells of the branches that left their stack in another clone.
+func leftStacks(result *stync.Result) []string {
+	var lines []string
+	for _, branch := range result.TakenOut {
+		lines = append(lines, fmt.Sprintf("'%s' was taken out of its stack in another clone; it stays in this one (to follow: st detach %s)", branch, branch))
+	}
+	for _, branch := range result.Retired {
+		lines = append(lines, fmt.Sprintf("'%s' was merged or deleted on origin, and has no work of its own here: it is out of its stack (the branch stays; to delete it: git branch -D %s)", branch, branch))
+	}
+	return lines
+}
+
+func printSyncResult(printer *output.Printer, root string, result *stync.Result, complete bool) {
 	if result.TrunkUpdated {
 		printer.SyncTrunkUpdated(root)
+	}
+	for _, notice := range result.Notices {
+		printer.Warning("%s", notice)
+	}
+	for _, branch := range result.UpdatedBranches {
+		printer.Println("Updated '%s' to origin's", branch)
+	}
+	for _, line := range leftStacks(result) {
+		printer.Println("%s", line)
 	}
 	for _, branch := range result.MergedBranches {
 		printer.SyncMergedDetected(branch)
@@ -231,8 +271,13 @@ func printSyncResult(printer *output.Printer, root string, result *stync.Result)
 	for _, branch := range result.PushedBranches {
 		printer.Info("Pushed: %s", branch)
 	}
+	for _, branch := range result.PrunedMetadata {
+		printer.Info("Removed from origin's stack metadata: %s", branch)
+	}
 
-	printer.SyncSummary(len(result.MergedBranches), result.RestackedCount, len(result.PushedBranches))
+	if complete {
+		printer.SyncSummary(len(result.MergedBranches), result.RestackedCount, len(result.PushedBranches))
+	}
 
 	for _, failed := range result.FailedPushes {
 		printer.Warning("failed to push %s: %s", failed.Branch, failed.Reason)

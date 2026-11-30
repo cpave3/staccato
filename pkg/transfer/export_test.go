@@ -118,7 +118,14 @@ func TestExportRefusesAGraphEntryWithNoBranch(t *testing.T) {
 	c.push("a", "b")
 	c.git("branch", "-D", "b")
 
-	_, err := Export(c.context(), ExportOptions{Branch: "a"})
+	// On origin it is a branch like any other, known only from there.
+	doc, err := Export(c.context(), ExportOptions{Branch: "a"})
+	if err != nil || len(doc.Branches) != 2 {
+		t.Errorf("Export = %+v, %v, want a and b", doc, err)
+	}
+
+	c.git("push", "-q", "origin", ":b")
+	_, err = Export(c.context(), ExportOptions{Branch: "a"})
 
 	if err == nil || !strings.Contains(err.Error(), "b") || !strings.Contains(err.Error(), "st detach b") {
 		t.Errorf("err = %v, want it to name b and st detach b", err)

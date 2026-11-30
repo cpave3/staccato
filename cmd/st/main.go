@@ -11,6 +11,7 @@ import (
 	"github.com/cpave3/staccato/pkg/git"
 	"github.com/cpave3/staccato/pkg/graph"
 	"github.com/cpave3/staccato/pkg/output"
+	"github.com/cpave3/staccato/pkg/restack"
 	"github.com/cpave3/staccato/pkg/staleness"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
@@ -106,6 +107,21 @@ one below them changes. Commit with git as usual.`,
 	explainMisuse(rootCmd)
 }
 
+// ensureLineage creates the branches of the stack that branch ("" for the
+// current one) is in and this clone knows only from origin. For the trunk or an
+// untracked branch it does nothing.
+func ensureLineage(sc *stcontext.StaccatoContext, branch string) error {
+	if branch == "" {
+		// A detached HEAD is the command's own to report.
+		branch, _ = sc.Git.GetCurrentBranch()
+	}
+	if _, tracked := sc.Graph.GetBranch(branch); !tracked {
+		return nil
+	}
+	_, err := sc.EnsureLocal(restack.GetLineage(sc.Graph, branch))
+	return err
+}
+
 // banner renders the staccato wordmark with a horizontal colour gradient.
 func banner() string {
 	bannerLines := []string{
@@ -175,7 +191,7 @@ func warnDirtyTree(gitRunner *git.Runner, printer *output.Printer) {
 func getContext() (*graph.Graph, *git.Runner, *output.Printer, string, error) {
 	printer := output.NewPrinter(verbose)
 
-	sc, err := stcontext.Load("")
+	sc, err := loadStaccatoContext()
 	if err != nil {
 		return nil, nil, nil, "", err
 	}
@@ -186,7 +202,30 @@ func getContext() (*graph.Graph, *git.Runner, *output.Printer, string, error) {
 // loadStaccatoContext returns the full StaccatoContext (needed by commands that
 // use shared-mode features like IsShared/SharedRef).
 func loadStaccatoContext() (*stcontext.StaccatoContext, error) {
-	return stcontext.Load("")
+	sc, err := stcontext.Load("")
+	if err != nil {
+		return nil, err
+	}
+	printNotices(sc)
+	return sc, nil
+}
+
+// printNotices prints what sc has to tell the user, on standard error, so that
+// JSON on standard output stays JSON.
+func printNotices(sc *stcontext.StaccatoContext) {
+	for _, n := range sc.Notices {
+		fmt.Fprintf(os.Stderr, "Note: %s\n", n)
+	}
+}
+
+// ensureLocal creates the branches a command is about to work on that this
+// clone knows only from origin.
+func ensureLocal(g *graph.Graph, gitRunner *git.Runner, printer *output.Printer, names []string) error {
+	created, err := stcontext.EnsureLocal(g, gitRunner, names)
+	for _, name := range created {
+		printer.Info("Created %s from origin", name)
+	}
+	return err
 }
 
 // checkStaleness performs an offline check and prints a warning if local state is behind remote.
@@ -208,5 +247,7 @@ func checkStaleness(g *graph.Graph, gitRunner *git.Runner, printer *output.Print
 // saveContext saves the graph
 func saveContext(g *graph.Graph, repoPath string, gitRunner *git.Runner) error {
 	sc := stcontext.NewContext(g, gitRunner, repoPath)
-	return sc.Save()
+	err := sc.Save()
+	printNotices(sc)
+	return err
 }

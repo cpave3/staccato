@@ -249,6 +249,7 @@ the branches. Every command accepts ` + "`--help`" + `.
 - **Tip**: the top branch of a stack, the one with no children.
 - **Restack**: rebase each branch onto its parent.
 - **Graph**: st's record of the stack, in ` + "`.git/stack/graph.json`" + ` unless shared.
+  It stays in the clone, unless the clone publishes its stacks.
 
 ## Build a stack
 
@@ -332,6 +333,31 @@ The import fetches the branches, creates the missing ones, fast-forwards
 those that are behind, and leaves alone any branch with local commits the
 document lacks, reporting it as a conflict. It exits 1 when any branch was
 not merged.
+
+## Clones that publish their stacks
+
+` + "`st graph publish`" + `, off by default and the person's choice, lets a clone
+publish its stacks and take those of others; ` + "`st graph which`" + ` says whether it
+does. There ` + "`st sync`" + ` and ` + "`st pr make`" + ` push each branch together with its place
+in the stack, so no export is needed: after a fetch every other such clone
+knows the stack.
+
+` + "```bash" + `
+git fetch
+st log
+git checkout feature/frontend
+st sync
+` + "```" + `
+
+The branches of the stack you are on are created from origin when a command
+needs them. A branch another clone rewrote is moved to the new commits by
+` + "`st sync`" + ` and ` + "`st restack`" + `, unless it has work of yours: then ` + "`st sync`" + ` says
+so and does not push it. ` + "`st move`" + ` reaches the other clones too, at the next
+` + "`st sync`" + `. A branch detached elsewhere stays in the stack of a clone that has it,
+which is told.
+
+For a stack pushed without its metadata, such as one made before st did this,
+` + "`st graph repair --from-prs`" + ` rebuilds it from the open pull requests.
 
 ## More
 

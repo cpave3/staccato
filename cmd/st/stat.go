@@ -18,7 +18,7 @@ committed changes count, unless --include-uncommitted is given.`,
 st stat --include-uncommitted`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			g, gitRunner, _, _, err := getContext()
+			g, gitRunner, printer, _, err := getContext()
 			if err != nil {
 				return err
 			}
@@ -31,6 +31,10 @@ st stat --include-uncommitted`,
 			branch, ok := g.GetBranch(current)
 			if !ok {
 				return fmt.Errorf("branch %q has no stack parent", current)
+			}
+
+			if err := ensureLocal(g, gitRunner, printer, []string{branch.Parent}); err != nil {
+				return err
 			}
 
 			ref := branch.Parent + "...HEAD"

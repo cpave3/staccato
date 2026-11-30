@@ -90,6 +90,12 @@ func (r *Runner) CreateAndCheckoutBranchFrom(name, startPoint string) error {
 
 // CheckoutBranch switches to an existing branch
 func (r *Runner) CheckoutBranch(name string) error {
+	if !r.LocalBranchExists(name) && r.RemoteBranchExists(name) {
+		// Known only from origin. Named in full, because git guesses the
+		// remote only when there is just one.
+		_, err := r.Run("checkout", "--track", "-b", name, "refs/remotes/origin/"+name)
+		return err
+	}
 	_, err := r.Run("checkout", name)
 	return err
 }
@@ -168,6 +174,13 @@ func (r *Runner) BranchExists(name string) (bool, error) {
 	return err == nil, nil
 }
 
+// LocalBranchExists checks if there is a local branch of that name. Unlike
+// BranchExists, a tag or any other revision of that name does not count.
+func (r *Runner) LocalBranchExists(name string) bool {
+	_, err := r.Run("rev-parse", "--verify", "--quiet", "refs/heads/"+name)
+	return err == nil
+}
+
 // PushError is a push that git refused or could not make.
 type PushError struct {
 	// Ref is the branch or ref that was pushed.
@@ -234,6 +247,12 @@ func (r *Runner) push(ref string, args ...string) error {
 		return &PushError{Ref: ref, Reason: reason, Output: stderr.String(), err: err}
 	}
 	return nil
+}
+
+// PushArgs runs git push with args. A failure is a *PushError naming ref, the
+// branch or ref the push is for.
+func (r *Runner) PushArgs(ref string, args ...string) error {
+	return r.push(ref, args...)
 }
 
 // Push pushes a branch to origin with upstream tracking. A failure is a
@@ -528,7 +547,7 @@ func (r *Runner) AddFetchRefspec(refspec string) error {
 
 // RemoveFetchRefspec removes a fetch refspec from remote.origin.fetch
 func (r *Runner) RemoveFetchRefspec(refspec string) error {
-	_, err := r.Run("config", "--unset", "remote.origin.fetch", refspec)
+	_, err := r.Run("config", "--fixed-value", "--unset", "remote.origin.fetch", refspec)
 	return err
 }
 

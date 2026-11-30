@@ -34,6 +34,7 @@ st exec "<build command>"     # which branches of the stack build?
 st split --help               # split a branch that is too large to review
 st graph export --output stack.json   # after st sync: hand the stack to another clone
 st graph import stack.json    # in the other clone: fetch and merge the stack
+st graph which                # does this clone publish its stacks? (off by default)
 ```
 
 ## What to keep in mind
@@ -44,5 +45,7 @@ st graph import stack.json    # in the other clone: fetch and merge the stack
 - **A conflict pauses the restack.** Resolve the files, `git add` them, `st continue`. It can stop again on a later branch.
 - **Use the non-interactive forms.** `st switch`, `st backup clean`, and `st attach` without `--parent` or `--auto` open a terminal UI. Use `git checkout <branch>` and `st attach --parent` instead. Pass `--title` and `--description` to `st pr make`, or `gh` will prompt.
 - **`st exec` checks branches; it does not change them.** Fix a failing branch by checking it out and committing, then restack.
+- **Stacks stay in their clone unless it publishes them.** That is the person's choice: do not run `st graph publish` unless asked. Where `st graph which` says stacks are published, `st sync` pushes each branch with its metadata (`refs/staccato/meta/<branch>`); every other such clone gets it with `git fetch`, and no export or import is needed. `st move` reaches the other clones at the next `st sync`; a branch detached elsewhere stays in a clone that has it, and `st sync` says so.
+- **Where stacks are published, `st sync` takes what another clone pushed.** If it says a branch was changed here and on origin, it did not push that branch: compare the two, reconcile by hand, and sync again.
 - **A refused push fails `st sync`.** It exits 1 and names the branch with git's reason; a push held for approval says so (`pending`). Wait or ask, then sync again.
 - **Splitting is a plan, not surgery.** `st split describe`, write a JSON plan, `st split apply plan.json --dry-run`, then apply. Never reset, stage or cherry-pick by hand to split a branch.

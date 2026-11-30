@@ -56,6 +56,9 @@ resolve it and run 'st continue'.`,
 			// Create backups of all affected branches
 			downstreamBranches := restack.GetDownstreamBranches(g, currentBranch)
 			affectedBranches := append([]string{currentBranch}, downstreamBranches...)
+			if err := ensureLocal(g, git, printer, append([]string{oldParent}, affectedBranches...)); err != nil {
+				return err
+			}
 
 			backups, err := backupMgr.CreateBackupsForStack(affectedBranches)
 			if err != nil {

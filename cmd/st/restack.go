@@ -4,10 +4,28 @@ import (
 	"fmt"
 
 	"github.com/cpave3/staccato/pkg/backup"
+	stcontext "github.com/cpave3/staccato/pkg/context"
+	"github.com/cpave3/staccato/pkg/git"
+	"github.com/cpave3/staccato/pkg/graph"
 	"github.com/cpave3/staccato/pkg/hooks"
+	"github.com/cpave3/staccato/pkg/output"
 	"github.com/cpave3/staccato/pkg/restack"
 	"github.com/spf13/cobra"
 )
+
+// takePublished moves the branches another clone published new commits of, and
+// this one did not change, to those commits. It uses what was last fetched.
+func takePublished(g *graph.Graph, gitRunner *git.Runner, repoPath string, printer *output.Printer, branches []string) error {
+	sc := stcontext.NewContext(g, gitRunner, repoPath)
+	updated, blocked, err := sc.TakePublished(branches)
+	for _, name := range updated {
+		printer.Println("Updated '%s' to origin's", name)
+	}
+	for _, b := range blocked {
+		printer.Warning("%s", b.Reason)
+	}
+	return err
+}
 
 func restackCmd() *cobra.Command {
 	var toCurrent bool
@@ -54,6 +72,10 @@ st restack --to-current`,
 			// Get only the current lineage (not all branches under root)
 			lineageBranches := restack.GetLineage(g, currentBranch)
 
+			if err := ensureLocal(g, git, printer, lineageBranches); err != nil {
+				return err
+			}
+
 			// Check if we're at the tip
 			if !restack.IsBranchAtTip(g, currentBranch) {
 				if !toCurrent {
@@ -65,6 +87,12 @@ st restack --to-current`,
 				lineageBranches = restack.GetAncestors(g, currentBranch)
 			}
 
+			for _, name := range lineageBranches {
+				if !git.LocalBranchExists(name) {
+					return fmt.Errorf("'%s' is not in this clone, and was probably merged or deleted: take it out of the stack with 'st detach %s'", name, name)
+				}
+			}
+
 			// Fire pre-restack hook (can block)
 			hookRunner := hooks.NewRunner(repoPath)
 			if err := hookRunner.Fire(hooks.Context{
@@ -73,6 +101,10 @@ st restack --to-current`,
 				Branch:   currentBranch,
 			}); err != nil {
 				return fmt.Errorf("pre-restack hook: %w", err)
+			}
+
+			if err := takePublished(g, git, repoPath, printer, lineageBranches); err != nil {
+				return err
 			}
 
 			printer.RestackStart(currentBranch)

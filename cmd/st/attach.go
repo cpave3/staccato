@@ -482,6 +482,10 @@ func attachWithParent(g *graph.Graph, gitRunner *git.Runner, repoPath string, at
 		downstreamBranches := restack.GetDownstreamBranches(g, branchToAttach)
 		affectedBranches := append([]string{branchToAttach}, downstreamBranches...)
 
+		if err := ensureLocal(g, gitRunner, printer, append([]string{parent}, affectedBranches...)); err != nil {
+			return err
+		}
+
 		backups, err := backupMgr.CreateBackupsForStack(affectedBranches)
 		if err != nil {
 			return fmt.Errorf("failed to create backups: %w", err)
@@ -531,6 +535,10 @@ func attachWithParent(g *graph.Graph, gitRunner *git.Runner, repoPath string, at
 
 		printer.Success("Relocated '%s' under '%s'", branchToAttach, parent)
 		return nil
+	}
+
+	if err := ensureLocal(g, gitRunner, printer, []string{parent}); err != nil {
+		return err
 	}
 
 	// New attachment

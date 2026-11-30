@@ -65,6 +65,10 @@ st move --onto feature/api`,
 				}
 			}
 
+			if err := ensureLocal(g, gitRunner, printer, append([]string{onto}, descendants...)); err != nil {
+				return err
+			}
+
 			// Reparent
 			b, _ := g.GetBranch(currentBranch)
 			b.Parent = onto

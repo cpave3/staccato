@@ -29,7 +29,7 @@ branch: 'git branch -f <branch> backup/manual/<date>_<time>/<branch>'.
 			// Collect branch names excluding root
 			var branches []string
 			for name := range g.Branches {
-				if name != g.Root {
+				if name != g.Root && gitRunner.LocalBranchExists(name) {
 					branches = append(branches, name)
 				}
 			}

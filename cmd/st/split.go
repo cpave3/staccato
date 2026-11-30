@@ -106,6 +106,9 @@ st split describe feature-big`,
 			if len(args) == 1 {
 				branch = args[0]
 			}
+			if err := ensureLineage(sc, branch); err != nil {
+				return err
+			}
 			description, err := split.Describe(sc, branch)
 			if err != nil {
 				return err
@@ -214,6 +217,9 @@ st split apply plan.json --json`,
 
 			sc, err := loadStaccatoContext()
 			if err != nil {
+				return err
+			}
+			if err := ensureLineage(sc, plan.Branch); err != nil {
 				return err
 			}
 			result, applyErr := split.Apply(sc, plan, split.Options{
