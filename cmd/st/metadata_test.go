@@ -692,8 +692,8 @@ func (c *clone) localGraph(trunk string, pairs ...string) {
 }
 
 func TestExistingStackWithAStaleEntryKeepsWorking(t *testing.T) {
-	bare, trunk := newRemote(t)
 	for _, when := range []string{"before the first run", "after it"} {
+		bare, trunk := newRemote(t)
 		c := cloneOf(t, bare)
 		c.git("branch", "--quiet", "f1")
 		c.git("branch", "--quiet", "old")
@@ -710,10 +710,10 @@ func TestExistingStackWithAStaleEntryKeepsWorking(t *testing.T) {
 		c.wantParents(map[string]string{"f1": trunk, "old": "f1", "old/api": "f1"})
 		c.commit("api.txt", "api")
 		c.st("sync")
-	}
-	fresh := cloneOf(t, bare)
-	if got := fresh.parents()["old/api"]; got != "f1" {
-		t.Errorf("old/api is stacked on %q in a fresh clone, want f1", got)
+		fresh := cloneOf(t, bare)
+		if got := fresh.parents()["old/api"]; got != "f1" {
+			t.Errorf("%s: old/api is stacked on %q in a fresh clone, want f1", when, got)
+		}
 	}
 }
 
