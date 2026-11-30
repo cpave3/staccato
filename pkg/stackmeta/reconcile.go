@@ -302,7 +302,7 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 	}
 
 	report.Notices = append(report.Notices, s.writeLocal(changes, synced)...)
-	if !maps.Equal(synced, syncedBefore) || !s.published() {
+	if !maps.Equal(synced, syncedBefore) {
 		if err := s.saveSynced(synced); err != nil {
 			return nil, err
 		}

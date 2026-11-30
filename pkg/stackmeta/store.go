@@ -335,7 +335,7 @@ const pendingRemoval = "-"
 
 func (s *Store) syncedPath() string { return filepath.Join(s.gitDir, "stack", "synced.json") }
 
-// published reports whether the clone ever published its stacks: Reconcile
+// published reports whether the clone ever had metadata of its own: writing any
 // leaves a record, even an empty one.
 func (s *Store) published() bool {
 	_, err := os.Stat(s.syncedPath())

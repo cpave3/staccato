@@ -174,10 +174,14 @@ func TestEditsOfASharedGraphMadeWhileOffArePublished(t *testing.T) {
 		bare, trunk := newRemote(t)
 		c := localCloneOf(t, bare)
 		c.stack("f1")
-		c.st("graph", "share")
-		c.st("graph", "publish")
 		if published {
+			c.st("graph", "publish")
 			c.st("sync")
+			c.st("graph", "share")
+		} else {
+			// Nothing of it is on origin.
+			c.st("graph", "share")
+			c.st("graph", "publish")
 		}
 
 		c.st("graph", "publish", "--off")
