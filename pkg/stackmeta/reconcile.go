@@ -104,7 +104,7 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 		if r.local[name] != "" || r.branchless(name) {
 			continue
 		}
-		oid, err := s.hash(g.Branches[name], g.Root)
+		oid, err := s.hash(g.Branches[name], g)
 		if err != nil {
 			return nil, err
 		}
@@ -124,7 +124,7 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 		if !ok || e.Parent == b.Parent {
 			continue
 		}
-		oid, err := s.hash(b, g.Root)
+		oid, err := s.hash(b, g)
 		if err != nil {
 			return nil, err
 		}
@@ -134,7 +134,7 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 			synced[name] = a
 		}
 		setLocal(name, oid)
-		entries[oid] = Entry{Format: Format, Parent: b.Parent, Base: b.BaseSHA, Trunk: g.Root}
+		entries[oid] = newEntry(b, g)
 	}
 
 	names := map[string]bool{}
@@ -257,7 +257,7 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 			g.ReparentChildren(name, b.Parent)
 			g.RemoveBranch(name)
 			for _, child := range children {
-				oid, err := s.hash(child, g.Root)
+				oid, err := s.hash(child, g)
 				if err != nil {
 					return nil, err
 				}
@@ -267,6 +267,10 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 		}
 		setLocal(name, "")
 		delete(synced, name)
+	}
+
+	if readRenames(g, r, entries) {
+		report.Changed = true
 	}
 
 	fresh := map[string]bool{}

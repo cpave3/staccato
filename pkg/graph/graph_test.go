@@ -3,6 +3,7 @@ package graph
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -234,6 +235,47 @@ func TestRenameBranchRefuses(t *testing.T) {
 			}
 			if len(g.Branches) != 2 || g.Branches["b"].Parent != "a" {
 				t.Errorf("the graph changed: %+v", g.Branches)
+			}
+		})
+	}
+}
+
+func TestRecordRename(t *testing.T) {
+	// A graph with the branch bb, which was b once.
+	renamed := func() *Graph {
+		g := NewGraph("main")
+		g.AddBranch("bb", "main", "base", "head")
+		g.RecordRename("b", "bb")
+		return g
+	}
+	for name, tc := range map[string]struct {
+		edit func(g *Graph)
+		of   string
+		want []string
+	}{
+		"is remembered":                          {func(g *Graph) {}, "bb", []string{"b"}},
+		"is remembered through another":          {func(g *Graph) { _ = g.RenameBranch("bb", "bbb"); g.RecordRename("bb", "bbb") }, "bbb", []string{"b", "bb"}},
+		"follows one that is not recorded":       {func(g *Graph) { _ = g.RenameBranch("bb", "bbb") }, "bbb", []string{"b"}},
+		"is forgotten when taken back":           {func(g *Graph) { _ = g.RenameBranch("bb", "b"); g.RecordRename("bb", "b") }, "b", []string{"bb"}},
+		"is forgotten when the name is used":     {func(g *Graph) { g.AddBranch("b", "main", "base", "head") }, "bb", nil},
+		"is forgotten when another takes it":     {func(g *Graph) { g.AddBranch("x", "main", "", ""); _ = g.RenameBranch("x", "b") }, "bb", nil},
+		"is forgotten with the branch":           {func(g *Graph) { g.RemoveBranch("bb"); g.AddBranch("bb", "main", "base", "head") }, "bb", nil},
+		"is not forgotten with another":          {func(g *Graph) { g.RemoveBranch("x") }, "bb", []string{"b"}},
+		"is replaced by what another clone says": {func(g *Graph) { g.SetRenamedFrom("bb", []string{"z", "y", "bb"}) }, "bb", []string{"y", "z"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := renamed()
+			tc.edit(g)
+			path := filepath.Join(t.TempDir(), "graph.json")
+			if err := g.Save(path); err != nil {
+				t.Fatal(err)
+			}
+			g, err := LoadGraph(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := g.RenamedFrom(tc.of); !slices.Equal(got, tc.want) {
+				t.Errorf("RenamedFrom(%s) = %v, want %v", tc.of, got, tc.want)
 			}
 		})
 	}

@@ -33,7 +33,8 @@ to move to the new name. Until the old branch is deleted there, the branch canno
 be given its old name back.
 
 If stacks are published ('st graph publish'), another clone that has the branch
-shows both names, until 'st detach' of the old one. A graph shared between
+renames its own at its next 'st sync', once this one has synced. With an earlier st
+it keeps both names, until 'st detach' of the old one. A graph shared between
 machines ('st graph share') does not rename the other machine's branch: run
 'git branch -m' there before its next 'st sync'.`,
 		Example: `st rename feature/api-v2
@@ -75,6 +76,10 @@ st rename feature/old feature/new`,
 			}
 			if err := g.RenameBranch(oldName, newName); err != nil {
 				return err
+			}
+			// Other clones can know the branch by the old name.
+			if gitRunner.RefExists(stackmeta.TrackingPrefix + oldName) {
+				g.RecordRename(oldName, newName)
 			}
 			if err := saveContext(g, repoPath, gitRunner); err != nil {
 				if undoErr := gitRunner.RenameBranch(newName, oldName); undoErr != nil {

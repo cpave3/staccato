@@ -42,7 +42,8 @@ has are restacked and pushed.
 In a clone that publishes its stacks ('st graph publish') it also takes the
 stacks other clones pushed, moves the branches of the lineage that another clone
 changed and this one did not, and creates branches of the lineage that only
-origin has. Each branch is pushed together with its place in the stack (its
+origin has. A branch that another clone renamed with 'st rename' is renamed
+here too, and listed under "renamed_branches" as {"from": …, "to": …}. Each branch is pushed together with its place in the stack (its
 metadata ref), and the metadata of branches that left their stack is removed. A
 branch merged elsewhere in a later version than the one here leaves the stack,
 but is not deleted. A branch that was changed both here and on origin is left as
@@ -59,6 +60,7 @@ over:
 
   {
     "trunk_updated": true,
+    "renamed_branches": [],
     "updated_branches": [],
     "merged_branches": [],
     "restacked_count": 2,
@@ -168,6 +170,7 @@ st sync --json`,
 // syncReport is the JSON form of a sync's result.
 type syncReport struct {
 	TrunkUpdated    bool               `json:"trunk_updated"`
+	RenamedBranches []stync.Renamed    `json:"renamed_branches"`
 	UpdatedBranches []string           `json:"updated_branches"`
 	MergedBranches  []string           `json:"merged_branches"`
 	RestackedCount  int                `json:"restacked_count"`
@@ -180,6 +183,7 @@ type syncReport struct {
 func newSyncReport(result *stync.Result) syncReport {
 	return syncReport{
 		TrunkUpdated:    result.TrunkUpdated,
+		RenamedBranches: nonNil(result.RenamedBranches),
 		UpdatedBranches: nonNil(result.UpdatedBranches),
 		MergedBranches:  nonNil(result.MergedBranches),
 		RestackedCount:  result.RestackedCount,
@@ -201,6 +205,9 @@ func nonNil[T any](s []T) []T {
 func printDryRun(root string, result *stync.Result) {
 	if result.TrunkUpdated {
 		fmt.Printf("Would fast-forward '%s'\n", root)
+	}
+	for _, notice := range result.Notices {
+		fmt.Printf("Note: %s\n", notice)
 	}
 	for _, branch := range result.MergedBranches {
 		fmt.Printf("Would remove merged branch: %s\n", branch)
@@ -234,6 +241,9 @@ func printSyncResult(printer *output.Printer, root string, result *stync.Result,
 	}
 	for _, notice := range result.Notices {
 		printer.Warning("%s", notice)
+	}
+	for _, r := range result.RenamedBranches {
+		printer.Println("Renamed '%s' to '%s', as in another clone", r.From, r.To)
 	}
 	for _, branch := range result.UpdatedBranches {
 		printer.Println("Updated '%s' to origin's", branch)

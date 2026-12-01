@@ -33,10 +33,11 @@ type Result struct {
 	RestackedCount           int
 	Conflicts                bool
 	ConflictsAt              string
-	UpdatedBranches          []string // moved to what another clone published
-	TakenOut                 []string // taken out of their stack in another clone
-	Retired                  []string // gone from origin with nothing of this clone's in them
-	PrunedMetadata           []string // branches whose metadata was removed from origin
+	RenamedBranches          []Renamed // renamed here as in another clone
+	UpdatedBranches          []string  // moved to what another clone published
+	TakenOut                 []string  // taken out of their stack in another clone
+	Retired                  []string  // gone from origin with nothing of this clone's in them
+	PrunedMetadata           []string  // branches whose metadata was removed from origin
 	Notices                  []string
 	StashedFromBranch        string // non-empty if we stashed uncommitted changes from a merged branch
 	DeferredBranchDeletions  []string
@@ -108,15 +109,25 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 	}
 	result.Notices = report.Notices
 
+	// Before the lineage is worked out, so that a branch this clone has under an
+	// earlier name is neither pushed under it nor left out.
+	lineageOf, err := followRenames(sc, result, originalBranch, opts.DryRun)
+	if err != nil {
+		return result, err
+	}
+	if !sc.Git.LocalBranchExists(originalBranch) && sc.Git.LocalBranchExists(lineageOf) {
+		originalBranch = lineageOf
+	}
+
 	trunk := g.Root
 	if originalBranch != trunk {
-		if _, tracked := g.GetBranch(originalBranch); tracked && !opts.DryRun {
-			if _, err := sc.EnsureLocal(restack.GetLineage(g, originalBranch)); err != nil {
+		if _, tracked := g.GetBranch(lineageOf); tracked && !opts.DryRun {
+			if _, err := sc.EnsureLocal(restack.GetLineage(g, lineageOf)); err != nil {
 				return result, err
 			}
 		}
 	}
-	activeLineage := localLineage(sc, originalBranch)
+	activeLineage := localLineage(sc, lineageOf)
 	if originalBranch == trunk && !opts.DryRun {
 		// A branch checked out here needs the ones it is stacked on, which may
 		// never have been.
@@ -611,6 +622,7 @@ func reconcileSharedGraph(g *graph.Graph, ref string, gitRunner *git.Runner) {
 
 	g.Root = reconciled.Root
 	g.Branches = reconciled.Branches
+	g.Renamed = reconciled.Renamed
 	g.Version = reconciled.Version
 }
 
@@ -628,6 +640,7 @@ func ReconcileGraphs(local *graph.Graph, remote *graph.Graph, gitRunner *git.Run
 		Version:  base.Version,
 		Root:     base.Root,
 		Branches: make(map[string]*graph.Branch),
+		Renamed:  maps.Clone(base.Renamed),
 	}
 
 	// Start with all base branches that still exist locally.

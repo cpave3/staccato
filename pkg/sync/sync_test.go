@@ -46,6 +46,19 @@ func TestReconcileGraphs(t *testing.T) {
 		}
 	})
 
+	t.Run("earlier_names_are_kept", func(t *testing.T) {
+		tmpDir, gitRunner := initRepoWithCommit(t)
+		exec.Command("git", "-C", tmpDir, "branch", "bb").Run()
+		local, remote := graph.NewGraph("main"), graph.NewGraph("main")
+		local.AddBranch("bb", "main", "abc", "def")
+		local.RecordRename("b", "bb")
+
+		result := ReconcileGraphs(local, remote, gitRunner)
+		if got := result.RenamedFrom("bb"); len(got) != 1 || got[0] != "b" {
+			t.Errorf("RenamedFrom(bb) = %v, want [b]", got)
+		}
+	})
+
 	t.Run("remote_only_branch_local_git_missing", func(t *testing.T) {
 		_, gitRunner := initRepoWithCommit(t)
 

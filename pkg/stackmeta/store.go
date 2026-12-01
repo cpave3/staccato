@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -116,9 +117,9 @@ func (s *Store) readBlobs(oids []string) (map[string][]byte, error) {
 	return blobs, nil
 }
 
-// hash writes the document for b and returns its blob.
-func (s *Store) hash(b *graph.Branch, trunk string) (string, error) {
-	return s.git.RunWith(nil, string(encode(b, trunk)), "hash-object", "-w", "--stdin")
+// hash writes the document for b, a branch of g, and returns its blob.
+func (s *Store) hash(b *graph.Branch, g *graph.Graph) (string, error) {
+	return s.git.RunWith(nil, string(encode(newEntry(b, g))), "hash-object", "-w", "--stdin")
 }
 
 // updateRefs points each ref at its blob; "" deletes the ref. A ref that cannot
@@ -206,7 +207,7 @@ func (s *Store) resume(g *graph.Graph, r refs, synced map[string]agreed) (map[st
 				if !ok {
 					continue
 				}
-				if oid, err = s.hash(b, g.Root); err != nil {
+				if oid, err = s.hash(b, g); err != nil {
 					return nil, err
 				}
 			}
@@ -278,11 +279,11 @@ func (s *Store) Save(before, after *graph.Graph) (notices []string, err error) {
 			continue
 		}
 		if before != nil && r.local[name] != "" && before.Root == after.Root {
-			if was, ok := before.Branches[name]; ok && was.Parent == b.Parent && was.BaseSHA == b.BaseSHA {
+			if was, ok := before.Branches[name]; ok && was.Parent == b.Parent && was.BaseSHA == b.BaseSHA && slices.Equal(before.RenamedFrom(name), after.RenamedFrom(name)) {
 				continue
 			}
 		}
-		oid, err := s.hash(b, after.Root)
+		oid, err := s.hash(b, after)
 		if err != nil {
 			return nil, err
 		}

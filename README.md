@@ -342,6 +342,7 @@ git checkout feature/ui     # carry on: st sync, st restack, st append …
 - **Merge.** Fetched metadata is applied to the branches you have not changed. An edit of yours that is not pushed yet stays, and st reports a fetched one that contradicts it; `st sync` then pushes yours.
 - **Branches.** A branch that exists only on origin is shown in the stack. The ones in the stack you are on are created when a command needs them. `st sync` and `st restack` move a branch to what another clone published if you have no work of your own on it; a branch changed on both sides is reported, and `st sync` neither restacks nor pushes it or the branches stacked on it. On the trunk, `st sync` works only on the branches you have, and creates the ones below them.
 - **Clean-up.** When a branch is merged, deleted or detached, `st sync` removes its metadata here and on origin. Other clones drop a merged branch at their next `st sync`. A branch that was only detached elsewhere stays in the stack of a clone that has it; `st sync` says so, and `st detach` follows. Restacking it there does not put it back; stacking a new branch on it does, so that other clones can place that branch, and the clone that detached it is told. A branch that is gone from origin, branch and metadata, and has no work of this clone's own leaves the stack here too, even if it was amended before the merge so that the trunk does not show it; its local branch is kept. A detach or delete by an earlier `st` counts like any other.
+- **Renames.** After `st rename` and `st sync` in one clone, another clone's `st sync` renames its own branch too, with its commits, children and worktree, and says so. If that clone has both branches, the old one leaves the stack and its git branch is kept; one with work of its own stays and is reported. A clone with an earlier `st` shows both names until `st detach` of the old one.
 - **Existing stacks.** They stay where they are until you turn publishing on. `st graph publish` then writes the metadata of the graph the clone already has, in local and shared mode alike, and the next `st sync` pushes it. `--off` leaves what is on origin as it is. The clone goes on recording its own changes in its own refs, so that they are published when it is turned on again. Metadata that cannot be written never stops a command; it is reported and tried again by the next one.
 - **Repair.** For stacks whose metadata was never pushed, `st graph repair --from-prs` rebuilds it from GitHub's open pull requests (each one based on another's branch), and pushes it. `--dry-run` shows what it would record.
 
@@ -351,7 +352,7 @@ The metadata document:
 {"format":1,"parent":"feature-a","base":"<commit of the parent it was stacked on>","trunk":"main"}
 ```
 
-A document with a higher `format` than st knows is reported and left alone. Unknown fields are ignored.
+A renamed branch also has `"renamed_from"`, the list of names that other clones may know it by. A document with a higher `format` than st knows is reported and left alone. Unknown fields are ignored.
 
 ### Shared Mode
 
