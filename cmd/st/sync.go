@@ -235,6 +235,16 @@ func leftStacks(result *stync.Result) []string {
 	return lines
 }
 
+// printTaken tells of the branches that were brought in line with another clone.
+func printTaken(printer *output.Printer, result *stync.Result) {
+	for _, r := range result.RenamedBranches {
+		printer.Println("Renamed '%s' to '%s', as in another clone", r.From, r.To)
+	}
+	for _, branch := range result.UpdatedBranches {
+		printer.Println("Updated '%s' to origin's", branch)
+	}
+}
+
 func printSyncResult(printer *output.Printer, root string, result *stync.Result, complete bool) {
 	if result.TrunkUpdated {
 		printer.SyncTrunkUpdated(root)
@@ -242,12 +252,7 @@ func printSyncResult(printer *output.Printer, root string, result *stync.Result,
 	for _, notice := range result.Notices {
 		printer.Warning("%s", notice)
 	}
-	for _, r := range result.RenamedBranches {
-		printer.Println("Renamed '%s' to '%s', as in another clone", r.From, r.To)
-	}
-	for _, branch := range result.UpdatedBranches {
-		printer.Println("Updated '%s' to origin's", branch)
-	}
+	printTaken(printer, result)
 	for _, line := range leftStacks(result) {
 		printer.Println("%s", line)
 	}

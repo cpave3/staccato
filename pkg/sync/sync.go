@@ -111,12 +111,9 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 
 	// Before the lineage is worked out, so that a branch this clone has under an
 	// earlier name is neither pushed under it nor left out.
-	lineageOf, err := followRenames(sc, result, originalBranch, opts.DryRun)
+	originalBranch, lineageOf, err := followRenames(sc, result, originalBranch, opts.DryRun)
 	if err != nil {
 		return result, err
-	}
-	if !sc.Git.LocalBranchExists(originalBranch) && sc.Git.LocalBranchExists(lineageOf) {
-		originalBranch = lineageOf
 	}
 
 	trunk := g.Root

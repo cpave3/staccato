@@ -269,9 +269,7 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 		delete(synced, name)
 	}
 
-	if readRenames(g, r, entries) {
-		report.Changed = true
-	}
+	readRenames(g, r, entries, report)
 
 	fresh := map[string]bool{}
 	for _, name := range applied {

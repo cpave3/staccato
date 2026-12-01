@@ -32,20 +32,22 @@ func (s *Store) Renames(g *graph.Graph) ([]Rename, error) {
 	}
 	var renames []Rename
 	for _, from := range sortedKeys(g.Branches) {
-		to := g.Renamed[from]
-		if _, in := g.Branches[to]; !in || r.heads[from] == "" || r.fetched[from] != "" {
-			continue
+		if to := g.Renamed[from]; renamedElsewhere(g, from, to, r, synced[from]) {
+			renames = append(renames, Rename{From: from, To: to, ToLocal: r.heads[to] != "", Edited: r.heads[from] != synced[from].Head})
 		}
-		// A branch of the same name that never was origin's is another one.
-		if a := synced[from]; a.Head == "" && a.Meta == "" {
-			continue
-		}
-		if g.ValidateNoCycle(from, to) != nil {
-			continue
-		}
-		renames = append(renames, Rename{From: from, To: to, ToLocal: r.heads[to] != "", Edited: r.heads[from] != synced[from].Head})
 	}
 	return renames, nil
+}
+
+// renamedElsewhere reports that this clone's branch from is the one that another
+// clone renamed to to, and that it can take its place.
+func renamedElsewhere(g *graph.Graph, from, to string, r refs, a agreed) bool {
+	if _, in := g.Branches[to]; !in || g.ValidateNoCycle(from, to) != nil {
+		return false
+	}
+	// A branch of the same name that never was origin's is another one.
+	known := a.Head != "" || a.Meta != ""
+	return known && r.heads[from] != "" && r.fetched[from] == ""
 }
 
 // MoveAgreed takes the commit on which this clone and origin last agreed for
@@ -71,13 +73,13 @@ func (s *Store) MoveAgreed(from, to string) (changedThere bool, err error) {
 
 // readRenames records in g the earlier names that the local metadata gives its
 // branches: another clone's, once applied, and what an earlier st left out of
-// the graph file. It reports whether g changed.
-func readRenames(g *graph.Graph, r refs, entries map[string]Entry) bool {
+// the graph file.
+func readRenames(g *graph.Graph, r refs, entries map[string]Entry, report *Report) {
 	before := maps.Clone(g.Renamed)
 	for _, name := range sortedKeys(g.Branches) {
 		if e, ok := entries[r.local[name]]; ok {
 			g.SetRenamedFrom(name, e.RenamedFrom)
 		}
 	}
-	return !maps.Equal(before, g.Renamed)
+	report.Changed = report.Changed || !maps.Equal(before, g.Renamed)
 }

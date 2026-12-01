@@ -324,11 +324,7 @@ func (p *ImportPlan) decide() error {
 		}
 	}
 
-	for name := range merged.Branches {
-		if _, was := p.local.Branches[name]; !was {
-			delete(merged.Renamed, name) // the name is in use again
-		}
-	}
+	reuseNames(p.local, merged)
 	if cycle := findCycle(merged); len(cycle) > 0 {
 		return fmt.Errorf("the merged graph would have a cycle through %s; nothing was changed", strings.Join(cycle, ", "))
 	}
@@ -339,6 +335,16 @@ func (p *ImportPlan) decide() error {
 	}
 	p.merged, p.moves = merged, moves
 	return nil
+}
+
+// reuseNames makes the names of the branches that merged adds to local no
+// earlier names of others any more.
+func reuseNames(local, merged *graph.Graph) {
+	for name := range merged.Branches {
+		if _, was := local.Branches[name]; !was {
+			delete(merged.Renamed, name)
+		}
+	}
 }
 
 // compareWith is what to compare a diverged branch with: its

@@ -6,6 +6,7 @@ import (
 
 	"github.com/cpave3/staccato/pkg/backup"
 	stcontext "github.com/cpave3/staccato/pkg/context"
+	"github.com/cpave3/staccato/pkg/git"
 	"github.com/cpave3/staccato/pkg/restack"
 	"github.com/cpave3/staccato/pkg/stackmeta"
 )
@@ -21,13 +22,14 @@ type Renamed struct {
 // branch stays, unless it has work of its own. A branch that cannot be renamed
 // stays as it is, and result says why.
 //
-// It returns the branch whose lineage the sync is for: current, or what that
-// is called now.
-func followRenames(sc *stcontext.StaccatoContext, result *Result, current string, dryRun bool) (string, error) {
+// It returns the branch that is checked out, which was current, and the branch
+// whose lineage the sync is for: the same, unless that left the stack.
+func followRenames(sc *stcontext.StaccatoContext, result *Result, current string, dryRun bool) (checkedOut, lineageOf string, err error) {
 	renames, err := sc.Meta().Renames(sc.Graph)
 	if err != nil {
-		return current, fmt.Errorf("failed to look for branches renamed in another clone: %w", err)
+		return current, current, fmt.Errorf("failed to look for branches renamed in another clone: %w", err)
 	}
+	checkedOut, lineageOf = current, current
 	for _, r := range renames {
 		if r.ToLocal && r.Edited {
 			continue // told as taken out of its stack
@@ -36,30 +38,50 @@ func followRenames(sc *stcontext.StaccatoContext, result *Result, current string
 			result.Notices = append(result.Notices, fmt.Sprintf("'%s' was renamed to '%s' in another clone; 'st sync' will follow", r.From, r.To))
 			continue
 		}
-		if r.ToLocal {
-			if err := sc.ReplaceRenamed(r.From, r.To); err != nil {
-				return current, err
-			}
-			result.Notices = append(result.Notices, fmt.Sprintf("'%s' is called '%s' now, and both are here: '%s' is out of its stack (the branch stays; to delete it: git branch -D %s)", r.From, r.To, r.From, r.From))
-		} else if reason, err := rename(sc, r); err != nil {
-			return current, err
-		} else if reason != "" {
-			result.Notices = append(result.Notices, fmt.Sprintf("'%s' was renamed to '%s' in another clone, but not here: %s", r.From, r.To, reason))
-			continue
-		} else {
-			result.RenamedBranches = append(result.RenamedBranches, Renamed{r.From, r.To})
-			if err := backup.NewManager(sc.Git, sc.RepoPath).RenameBackups(r.From, r.To); err != nil {
-				result.Notices = append(result.Notices, fmt.Sprintf("some automatic backups keep the name '%s': %s", r.From, firstLine(err)))
-			}
+		followed, err := followRename(sc, result, r)
+		if err != nil {
+			return checkedOut, lineageOf, err
 		}
-		if current == r.From {
-			current = r.To
+		if followed && lineageOf == r.From {
+			lineageOf = r.To
 		}
 	}
-	return current, nil
+	if !sc.Git.LocalBranchExists(current) && sc.Git.LocalBranchExists(lineageOf) {
+		checkedOut = lineageOf
+	}
+	return checkedOut, lineageOf, nil
 }
 
-// rename gives a branch here its new name, with its place in the stack. It returns why it could not, or "".
+// followRename makes one rename here and tells result of it. It reports whether
+// the branch has its new name's place in the stack now.
+func followRename(sc *stcontext.StaccatoContext, result *Result, r stackmeta.Rename) (bool, error) {
+	if r.ToLocal {
+		if err := sc.ReplaceRenamed(r.From, r.To); err != nil {
+			return false, err
+		}
+		result.Notices = append(result.Notices, fmt.Sprintf("'%s' is called '%s' now, and both are here: '%s' is out of its stack (the branch stays; to delete it: git branch -D %s)", r.From, r.To, r.From, r.From))
+		return true, nil
+	}
+	reason, err := rename(sc, r)
+	if err != nil {
+		return false, err
+	}
+	if reason != "" {
+		result.Notices = append(result.Notices, fmt.Sprintf("'%s' was renamed to '%s' in another clone, but not here: %s", r.From, r.To, reason))
+		return false, nil
+	}
+	result.RenamedBranches = append(result.RenamedBranches, Renamed{r.From, r.To})
+	if err := moveUpstream(sc.Git, r); err != nil {
+		result.Notices = append(result.Notices, fmt.Sprintf("'%s' still tracks 'origin/%s': %s", r.To, r.From, firstLine(err)))
+	}
+	if err := backup.NewManager(sc.Git, sc.RepoPath).RenameBackups(r.From, r.To); err != nil {
+		result.Notices = append(result.Notices, fmt.Sprintf("some automatic backups keep the name '%s': %s", r.From, firstLine(err)))
+	}
+	return true, nil
+}
+
+// rename gives a branch here its new name, with its place in the stack. It
+// returns why it could not, or "".
 func rename(sc *stcontext.StaccatoContext, r stackmeta.Rename) (reason string, err error) {
 	stopped, err := restack.StoppedRestack(sc.Git, r.From)
 	if err != nil {
@@ -68,16 +90,9 @@ func rename(sc *stcontext.StaccatoContext, r stackmeta.Rename) (reason string, e
 	if stopped != "" {
 		return "a restack of it is stopped on a conflict at " + stopped, nil
 	}
+	// codeeval-ignore lost-errors/error-to-success: the reason is returned, and told by the caller; the sync goes on
 	if err := sc.Git.RenameBranch(r.From, r.To); err != nil {
 		return firstLine(err), nil
-	}
-	if sc.Git.Tracks(r.To, "origin", r.From) {
-		// A convenience, which the next push sets too.
-		if sc.Git.RemoteBranchExists(r.To) {
-			_, _ = sc.Git.Run("branch", "--quiet", "--set-upstream-to=origin/"+r.To, r.To)
-		} else {
-			_ = sc.Git.UnsetUpstream(r.To)
-		}
 	}
 	if err := sc.ReplaceRenamed(r.From, r.To); err != nil {
 		if undoErr := sc.Git.RenameBranch(r.To, r.From); undoErr != nil {
@@ -86,6 +101,19 @@ func rename(sc *stcontext.StaccatoContext, r stackmeta.Rename) (reason string, e
 		return "", fmt.Errorf("failed to follow the rename of '%s': %w", r.From, err)
 	}
 	return "", nil
+}
+
+// moveUpstream makes a renamed branch that tracks origin's branch of the old
+// name track that of the new one, if this clone knows of it.
+func moveUpstream(g *git.Runner, r stackmeta.Rename) error {
+	if !g.Tracks(r.To, "origin", r.From) {
+		return nil
+	}
+	if !g.RemoteBranchExists(r.To) {
+		return g.UnsetUpstream(r.To)
+	}
+	_, err := g.Run("branch", "--quiet", "--set-upstream-to=origin/"+r.To, r.To)
+	return err
 }
 
 // firstLine is the first line git printed for a command that failed.

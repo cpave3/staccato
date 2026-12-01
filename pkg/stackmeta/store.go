@@ -279,7 +279,7 @@ func (s *Store) Save(before, after *graph.Graph) (notices []string, err error) {
 			continue
 		}
 		if before != nil && r.local[name] != "" && before.Root == after.Root {
-			if was, ok := before.Branches[name]; ok && was.Parent == b.Parent && was.BaseSHA == b.BaseSHA && slices.Equal(before.RenamedFrom(name), after.RenamedFrom(name)) {
+			if samePlace(before, after, name) {
 				continue
 			}
 		}
@@ -304,6 +304,14 @@ func (s *Store) Save(before, after *graph.Graph) (notices []string, err error) {
 		err = s.saveSynced(synced)
 	}
 	return notices, err
+}
+
+// samePlace reports that a branch of after has nothing new to tell other clones.
+func samePlace(before, after *graph.Graph, name string) bool {
+	was, ok := before.Branches[name]
+	is := after.Branches[name]
+	return ok && was.Parent == is.Parent && was.BaseSHA == is.BaseSHA &&
+		slices.Equal(before.RenamedFrom(name), after.RenamedFrom(name))
 }
 
 // leftStack reports that parent, which a branch was stacked on, is not in g.
