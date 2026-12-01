@@ -88,6 +88,7 @@ Every command documents itself: `st --help` lists them all with examples, `st <c
 | `st restore [branch]` | Restore from backup                                | `--all`                       |
 | `st pr make`          | Create a PR for the current branch                 |                               |
 | `st pr view`          | View the PR for the current branch                 |                               |
+| `st gh-sync [branch]` | Make GitHub's stack (`gh stack`) match st's        | `--dry-run`                   |
 | `st reviews`          | Collect stack PR review feedback                   | `--current`, `--to-current`, `--out <path>` |
 | `st status`           | Show PR status for the entire stack                | `--json`                      |
 | `st graph share`      | Share the graph via a pushable/fetchable git ref   |                               |
@@ -206,6 +207,15 @@ Each branch's tip is checked out in turn as a detached HEAD, like `git rebase --
 - Untracked and ignored files (build output, dependency directories) stay in place between branches. Tracked files the command modifies are saved with `git stash`.
 
 `st exec --help` has the full reference, including the JSON format.
+
+### `st gh-sync`
+
+Makes the stack that GitHub shows for your pull requests the same as st's: the same pull requests, in the same order, each into its parent. It needs the GitHub CLI and its [gh-stack](https://github.com/github/gh-stack) extension, v0.3.0 or newer (`gh extension install github/gh-stack`); no other command does.
+
+- `--dry-run` prints what it would change. When GitHub already matches, it changes nothing.
+- It never pushes, rewrites commits, or creates or closes a pull request. Branches above the topmost pull request are skipped; a branch without one in the middle of the stack is refused.
+- GitHub can only add to the top of a stack, so any other change unstacks the pull requests and links them again. Pull requests of other branches leave the stack, keep their base, and are listed.
+- After reordering branches, run it **before** `st sync`: a pull request whose base is now above it is moved to the trunk, because GitHub would otherwise mark it as merged by the push. Then run `st sync` and `st gh-sync` again.
 
 ### `st reviews`
 

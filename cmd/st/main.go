@@ -96,6 +96,7 @@ one below them changes. Commit with git as usual.`,
 	// Work with the remote
 	rootCmd.AddCommand(syncCmd())
 	rootCmd.AddCommand(prCmd())
+	rootCmd.AddCommand(ghSyncCmd())
 	rootCmd.AddCommand(reviewsCmd())
 	// Recover and maintain
 	rootCmd.AddCommand(backupCmd())

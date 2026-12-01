@@ -96,6 +96,10 @@ func StoppedRestack(gitRunner *git.Runner, branch string) (string, error) {
 type Engine struct {
 	git    *git.Runner
 	backup *backup.Manager
+
+	// Progress, when set, is called before each branch is rebased, with the
+	// branch's 1-based position among the branches being restacked.
+	Progress func(branch string, index, total int)
 }
 
 // NewEngine creates a new restack engine
@@ -307,7 +311,10 @@ func (e *Engine) restackBranches(g *graph.Graph, branches []string) (*Result, er
 	}
 
 	// Rebase each branch onto its parent.
-	for _, branch := range branchesToRestack {
+	for i, branch := range branchesToRestack {
+		if e.Progress != nil {
+			e.Progress(branch, i+1, len(branchesToRestack))
+		}
 		b, _ := g.GetBranch(branch)
 		if err := e.git.CheckoutBranch(branch); err != nil {
 			result.Error = fmt.Errorf("failed to checkout %s: %w", branch, err)

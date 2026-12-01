@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"strings"
 
 	stcontext "github.com/cpave3/staccato/pkg/context"
@@ -50,9 +51,13 @@ but is not deleted. A branch that was changed both here and on origin is left as
 it is, and so are the branches stacked on it: st sync does not restack or push
 them, says so, and exits 1.
 
-A branch whose push is refused (by a hook, a protected branch,
-a lease that is out of date, or a proxy holding it for approval) does not stop
-the others from being pushed. After the summary, st sync prints a warning naming each
+While it works, st sync prints a line on standard error as each step
+starts, and as it restacks or pushes each branch ("Pushing [3/10] my-branch"),
+so a long sync shows where it is up to. The summary follows at the end.
+
+A branch whose push is refused (by a hook, a protected branch, a lease that
+is out of date, or a proxy holding it for approval) does not stop the others
+from being pushed. After the summary, st sync prints a warning naming each
 such branch with git's reason, and then exits 1.
 
 With --json, st sync prints only a JSON object on standard output once it is
@@ -105,15 +110,12 @@ st sync --json`,
 				}
 			}
 
-			if !asJSON {
-				printer.SyncFetching()
-			}
-
 			sc := stcontext.NewContext(g, gitRunner, repoPath)
 
 			result, err := stync.Run(sc, stync.Options{
 				DryRun:   dryRun,
 				DownOnly: downOnly,
+				Progress: syncProgressPrinter(cmd.ErrOrStderr()),
 			})
 
 			if asJSON && result != nil {
@@ -165,6 +167,27 @@ st sync --json`,
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Print what sync did as JSON")
 
 	return cmd
+}
+
+// syncProgressPrinter returns a sync Progress callback that writes one line to
+// w as each step, and each branch within a step, starts. It goes to standard
+// error so that --json leaves standard output to the JSON object.
+func syncProgressPrinter(w io.Writer) func(stync.Progress) {
+	restacking := restackProgressPrinter(w)
+	return func(p stync.Progress) {
+		switch p.Step {
+		case stync.StepFetch:
+			fmt.Fprintln(w, "Fetching from remote...")
+		case stync.StepDetectMerged:
+			fmt.Fprintf(w, "Checking %d branch(es) for merges...\n", p.Total)
+		case stync.StepRestack:
+			restacking(p.Branch, p.Index, p.Total)
+		case stync.StepPush:
+			fmt.Fprintf(w, "Pushing [%d/%d] %s\n", p.Index, p.Total, p.Branch)
+		case stync.StepPushGraph:
+			fmt.Fprintln(w, "Pushing the shared stack graph...")
+		}
+	}
 }
 
 // syncReport is the JSON form of a sync's result.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 
 	"github.com/cpave3/staccato/pkg/backup"
 	stcontext "github.com/cpave3/staccato/pkg/context"
@@ -41,7 +42,8 @@ it refuses unless --to-current is given, which restacks the branches from the
 trunk up to the current one and leaves the branches above untouched.
 
 The branches are backed up first, and the backups are removed when the restack
-succeeds. On a conflict it stops: resolve the files, 'git add' them, and run
+succeeds. It prints a line on standard error as it starts each branch
+("Restacking [2/5] my-branch"). On a conflict it stops: resolve the files, 'git add' them, and run
 'st continue', or run 'st abort' to put every branch back. Commit or stash
 uncommitted changes before restacking.`,
 		Example: `st restack
@@ -114,6 +116,7 @@ st restack --to-current`,
 
 			// Perform restack for this lineage only
 			engine := restack.NewEngine(git, backupMgr)
+			engine.Progress = restackProgressPrinter(cmd.ErrOrStderr())
 			result, err := engine.RestackLineage(g, currentBranch, lineageBranches)
 
 			// Save graph state (even if there was an error)
@@ -164,4 +167,13 @@ st restack --to-current`,
 	}
 	cmd.Flags().BoolVar(&toCurrent, "to-current", false, "Restack from the trunk up to the current branch only")
 	return cmd
+}
+
+// restackProgressPrinter returns a restack Engine Progress callback that writes
+// one line to w as each branch starts, so a long restack shows where it is up
+// to.
+func restackProgressPrinter(w io.Writer) func(branch string, index, total int) {
+	return func(branch string, index, total int) {
+		fmt.Fprintf(w, "Restacking [%d/%d] %s\n", index, total, branch)
+	}
 }

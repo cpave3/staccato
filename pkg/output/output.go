@@ -217,11 +217,6 @@ func (p *Printer) AttachPrompt(branch string, candidates []string) {
 	p.Println("    [0] Other (specify manually)")
 }
 
-// SyncFetching prints fetching status
-func (p *Printer) SyncFetching() {
-	p.Println("Fetching from remote...")
-}
-
 // SyncTrunkUpdated prints trunk update message
 func (p *Printer) SyncTrunkUpdated(trunk string) {
 	p.Success("Updated '%s' to match remote", trunk)

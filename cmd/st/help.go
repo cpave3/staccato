@@ -366,6 +366,8 @@ For a stack pushed without its metadata, such as one made before st did this,
 - Find out which branches of a stack build: ` + "`st exec --help`" + `.
 - Split a branch that is too large to review: ` + "`st split --help`" + `.
 - Get the pull request link of every branch: ` + "`st pr list`" + `.
+- Make GitHub's stack of pull requests (` + "`gh stack`" + `) match the branches:
+  ` + "`st gh-sync --help`" + `. After a reorder, run it before ` + "`st sync`" + ` as well.
 - Read the review feedback on the whole stack: ` + "`st reviews --help`" + `.
 - Recover after a restack went wrong: ` + "`st restore --help`" + `.
 - Check the version, and install the newest release: ` + "`st version`" + `, ` + "`st update`" + `.
