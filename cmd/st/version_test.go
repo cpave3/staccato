@@ -57,6 +57,7 @@ func runBinary(t *testing.T, binary, dir string, env []string, args ...string) (
 	cmd := exec.Command(binary, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
+	setCoverEnv(cmd)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
