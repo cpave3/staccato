@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/cpave3/staccato/pkg/graph"
+	"github.com/cpave3/staccato/pkg/restack"
 )
 
 // PR is an open pull request.
@@ -96,6 +99,50 @@ func (t Target) isLocalBranch(name string) bool {
 	return t.IsLocalBranch != nil && t.IsLocalBranch(name)
 }
 
+// TargetOf is the stack through branch in g: the branches below it, itself, and
+// those above it as long as there is one.
+func TargetOf(g *graph.Graph, branch string) (Target, error) {
+	if branch == g.Root {
+		return Target{}, fmt.Errorf("%s is the trunk: name a branch of the stack", branch)
+	}
+	if _, tracked := g.GetBranch(branch); !tracked {
+		return Target{}, fmt.Errorf("branch '%s' is not in the stack — run 'st attach' first", branch)
+	}
+	names := restack.GetAncestors(g, branch)[1:]
+	for top := branch; ; {
+		children := g.GetChildren(top)
+		if len(children) == 0 {
+			break
+		}
+		if len(children) > 1 {
+			return Target{}, fmt.Errorf("the stack of %s forks above it: name one of its tips, %s", branch, strings.Join(tips(g, branch), ", "))
+		}
+		top = children[0].Name
+		names = append(names, top)
+	}
+	t := Target{Root: g.Root}
+	for _, name := range names {
+		b, tracked := g.GetBranch(name)
+		if !tracked {
+			return Target{}, fmt.Errorf("%s is stacked on %s, which is not in the stack — run 'st attach %s' first", names[1], name, name)
+		}
+		t.Branches = append(t.Branches, Branch{Name: name, Parent: b.Parent, Above: restack.GetDownstreamBranches(g, name)})
+	}
+	return t, nil
+}
+
+// tips are the branches above branch that have none above them.
+func tips(g *graph.Graph, branch string) []string {
+	var names []string
+	for _, name := range restack.GetDownstreamBranches(g, branch) {
+		if restack.IsBranchAtTip(g, name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
 // State is what GitHub has of a target.
 type State struct {
 	// prs are the open pull requests of the repository by head branch.
@@ -178,7 +225,14 @@ type Step struct {
 
 // Plan is what makes GitHub match.
 type Plan struct {
+	// PRs are the pull requests of the stack, bottom up.
+	PRs   []PR
 	Steps []Step
+	// Skipped are the branches above the topmost pull request.
+	Skipped []string
+	// Unpushed are the branches that differ from their pull request. The stack
+	// cannot be linked before they are pushed; the steps make pushing safe.
+	Unpushed []string
 	// Leaving are the pull requests that are not the target's and are taken
 	// out of their stack.
 	Leaving []Leaving
@@ -194,16 +248,47 @@ type Leaving struct {
 
 // Matches reports whether GitHub has the stack already.
 func (p Plan) Matches() bool {
-	return len(p.Steps) == 0
+	return len(p.Steps) == 0 && len(p.Unpushed) == 0
 }
 
-// MakePlan works out the changes that make GitHub match t.
-func MakePlan(t Target, st State) (Plan, error) {
-	prs := wanted(t, st)
-	if len(mismatches(t, st, prs)) == 0 {
-		return Plan{}, nil
+// Err says why the stack does not match even after the plan's steps, or nil.
+func (p Plan) Err() error {
+	switch len(p.Unpushed) {
+	case 0:
+		return nil
+	case 1:
+		return fmt.Errorf("%s differs from its pull request: run 'st sync', then 'st gh-sync' again", p.Unpushed[0])
+	default:
+		return fmt.Errorf("%s differ from their pull requests: run 'st sync', then 'st gh-sync' again", strings.Join(p.Unpushed, ", "))
 	}
-	var plan Plan
+}
+
+// maxPRs is how many pull requests a stack on GitHub holds.
+const maxPRs = 100
+
+// MakePlan works out the changes that make GitHub match t. It fails when they
+// could not be completed.
+func MakePlan(t Target, st State) (Plan, error) {
+	if err := checkBranches(t, st); err != nil {
+		return Plan{}, err
+	}
+	prs := wanted(t, st)
+	plan := Plan{PRs: prs}
+	for i, b := range t.Branches {
+		if i >= len(prs) {
+			plan.Skipped = append(plan.Skipped, b.Name)
+		}
+	}
+	if len(mismatches(t, st, prs)) == 0 {
+		return plan, nil
+	}
+	if err := checkPRs(st, prs); err != nil {
+		return Plan{}, err
+	}
+	if plan.Unpushed = unpushed(t, st); len(plan.Unpushed) > 0 {
+		plan.park(t, st)
+		return plan, nil
+	}
 	if step, ok := appendStep(t, st, prs); ok {
 		plan.Steps = []Step{step}
 		return plan, nil
@@ -218,6 +303,78 @@ func MakePlan(t Target, st State) (Plan, error) {
 		plan.Steps = append(plan.Steps, Step{Kind: StepSetBase, PRs: prs, Base: t.Root})
 	}
 	return plan, nil
+}
+
+// checkBranches makes sure that the target's pull requests are certain and
+// without a gap. Afterwards they belong to its lowest branches.
+func checkBranches(t Target, st State) error {
+	var without []string // branches since the last one with a pull request
+	var gap []string
+	for _, b := range t.Branches {
+		switch found := st.prs[b.Name]; len(found) {
+		case 0:
+			without = append(without, b.Name)
+		case 1:
+			gap = append(gap, without...)
+			without = nil
+		default:
+			slices.SortFunc(found, func(a, b PR) int { return a.Number - b.Number })
+			return fmt.Errorf("%s has more than one open pull request: %s", b.Name, list(found))
+		}
+	}
+	if len(gap) > 0 {
+		verb := "has"
+		if len(gap) > 1 {
+			verb = "have"
+		}
+		return fmt.Errorf("%s %s no open pull request, but a branch above it has one: run 'st pr make' on it, or 'st sync' if its pull request was merged", strings.Join(gap, ", "), verb)
+	}
+	return nil
+}
+
+// checkPRs makes sure that GitHub lets the pull requests be stacked.
+func checkPRs(st State, prs []PR) error {
+	if len(prs) > maxPRs {
+		return fmt.Errorf("the stack has %d pull requests, but a stack on GitHub holds at most %d", len(prs), maxPRs)
+	}
+	for _, pr := range prs {
+		if pr.AutoMerge {
+			return fmt.Errorf("#%d (%s) has auto-merge enabled: turn it off first", pr.Number, pr.Head)
+		}
+		if st.queued[pr.Number] {
+			return fmt.Errorf("#%d (%s) is in the merge queue: take it out first, or wait until it is merged", pr.Number, pr.Head)
+		}
+	}
+	return nil
+}
+
+// unpushed are the branches whose pull request has other commits.
+func unpushed(t Target, st State) []string {
+	var names []string
+	for _, b := range t.Branches {
+		if found := st.prs[b.Name]; len(found) > 0 && b.SHA != "" && b.SHA != found[0].HeadSHA {
+			names = append(names, b.Name)
+		}
+	}
+	return names
+}
+
+// park adds the steps that put on the root every pull request whose base is
+// above its branch in the target. Pushing such a base puts the pull request's
+// commits into it, and GitHub then marks the pull request as merged.
+func (p *Plan) park(t Target, st State) {
+	var reversed []PR
+	for _, b := range t.Branches {
+		if found := st.prs[b.Name]; len(found) > 0 && slices.Contains(b.Above, found[0].Base) {
+			reversed = append(reversed, found[0])
+		}
+	}
+	for _, s := range stacksOf(st, reversed) {
+		p.unstack(st, s, p.PRs)
+	}
+	for _, pr := range reversed {
+		p.Steps = append(p.Steps, Step{Kind: StepSetBase, PRs: []PR{pr}, Base: t.Root})
+	}
 }
 
 // unstack adds the step that takes s apart, and the pull requests that leave
@@ -348,6 +505,9 @@ func Apply(c Client, t Target, plan Plan, report func(Step)) error {
 		}
 		unstacked = unstacked || step.Kind == StepUnstack
 		report(step)
+	}
+	if err := plan.Err(); err != nil {
+		return err
 	}
 
 	// gh stack only warns about a base it could not change.
