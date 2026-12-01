@@ -12,7 +12,7 @@ import (
 // GitHub implements Forge using the gh CLI.
 type GitHub struct{}
 
-func checkGH() error {
+func CheckGH() error {
 	if _, err := exec.LookPath("gh"); err != nil {
 		return fmt.Errorf("gh CLI not found — install it from https://cli.github.com")
 	}
@@ -20,7 +20,7 @@ func checkGH() error {
 }
 
 func (g *GitHub) CreatePR(opts PRCreateOpts) error {
-	if err := checkGH(); err != nil {
+	if err := CheckGH(); err != nil {
 		return err
 	}
 
@@ -43,7 +43,7 @@ func (g *GitHub) CreatePR(opts PRCreateOpts) error {
 }
 
 func (g *GitHub) ViewPR(opts PRViewOpts) error {
-	if err := checkGH(); err != nil {
+	if err := CheckGH(); err != nil {
 		return err
 	}
 
@@ -79,7 +79,7 @@ type ghPRItem struct {
 const openPRLimit = "1000"
 
 func (g *GitHub) OpenPRs() ([]OpenPR, error) {
-	if err := checkGH(); err != nil {
+	if err := CheckGH(); err != nil {
 		return nil, err
 	}
 	cmd := exec.Command("gh", "pr", "list", "--state", "open", "--limit", openPRLimit,
@@ -110,7 +110,7 @@ func (g *GitHub) OpenPRs() ([]OpenPR, error) {
 }
 
 func (g *GitHub) StackStatus(branches []string) (map[string]*PRStatusInfo, error) {
-	if err := checkGH(); err != nil {
+	if err := CheckGH(); err != nil {
 		return nil, err
 	}
 
