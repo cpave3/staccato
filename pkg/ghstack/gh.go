@@ -45,27 +45,27 @@ func (gh *GH) Check() error {
 		return fmt.Errorf("failed to list gh's extensions: %w", err)
 	}
 	for _, line := range strings.Split(string(out), "\n") {
-		fields := strings.Split(line, "\t")
-		if len(fields) < 2 || strings.TrimSpace(fields[0]) != "gh stack" {
+		// Name, repository and version; the last two can be empty.
+		fields := append(strings.Split(line, "\t"), "", "")
+		if fields[0] != "gh stack" {
 			continue
 		}
-		installed := ""
-		if len(fields) > 2 {
-			installed = strings.TrimSpace(fields[2])
+		repo, installed := strings.TrimSpace(fields[1]), strings.TrimSpace(fields[2])
+		if repo == Extension && version.Newer(minVersion, installed) {
+			return fmt.Errorf("gh stack %s is too old: run 'gh extension upgrade stack'", installed)
 		}
-		switch strings.TrimSpace(fields[1]) {
-		case Extension:
-			if version.Newer(minVersion, installed) {
-				return fmt.Errorf("gh stack %s is too old: run 'gh extension upgrade stack'", installed)
-			}
+		if repo == Extension || repo == "" && gh.isLocalBuild() {
 			return nil
-		case "": // installed from a local directory
-			if out, err := gh.run("stack", "--version"); err == nil && strings.HasPrefix(string(out), "gh stack version ") {
-				return nil
-			}
 		}
 	}
 	return fmt.Errorf("gh stack is not installed: run 'gh extension install %s'", Extension)
+}
+
+// isLocalBuild reports whether the extension that was installed from a local
+// directory is gh-stack.
+func (gh *GH) isLocalBuild() bool {
+	out, err := gh.run("stack", "--version")
+	return err == nil && strings.HasPrefix(string(out), "gh stack version ")
 }
 
 func (gh *GH) OpenPRs() ([]PR, error) {

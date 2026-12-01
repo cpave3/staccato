@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	stcontext "github.com/cpave3/staccato/pkg/context"
 	"github.com/cpave3/staccato/pkg/forge"
 	"github.com/cpave3/staccato/pkg/ghstack"
 	"github.com/cpave3/staccato/pkg/graph"
@@ -64,40 +65,14 @@ func ghSync(out, errOut io.Writer, branch string, dryRun bool) error {
 	if err != nil {
 		return err
 	}
-	if branch == "" {
-		if err := requireBranch(sc.Git); err != nil {
-			return err
-		}
-		if branch, err = sc.Git.GetCurrentBranch(); err != nil {
-			return fmt.Errorf("failed to get current branch: %w", err)
-		}
-	}
-	target, err := ghstack.TargetOf(sc.Graph, branch)
+	target, err := ghSyncTarget(sc, branch)
 	if err != nil {
 		return err
 	}
-	target.IsLocalBranch = sc.Git.LocalBranchExists
-	for i, b := range target.Branches {
-		// A branch this clone knows only from origin is as it was pushed.
-		target.Branches[i].SHA, _ = sc.Git.Run("rev-parse", "--verify", "--quiet", "refs/heads/"+b.Name)
-	}
-
-	if _, err := forge.Detect(sc.Git); err != nil {
-		return err
-	}
-	url, err := sc.Git.GetRemoteURL("origin")
-	if err != nil {
-		return fmt.Errorf("failed to get remote URL: %w", err)
-	}
-	owner, repo, err := reviews.ParseRemoteURL(url)
+	gh, err := ghStackClient(sc, errOut)
 	if err != nil {
 		return err
 	}
-	gh := &ghstack.GH{Owner: owner, Repo: repo, Dir: sc.RepoPath, Warnings: errOut}
-	if err := gh.Check(); err != nil {
-		return err
-	}
-
 	state, err := ghstack.Read(gh, target)
 	if err != nil {
 		return err
@@ -120,9 +95,52 @@ func ghSync(out, errOut io.Writer, branch string, dryRun bool) error {
 		}
 		return plan.Err()
 	}
-	if err := ghstack.Apply(gh, target, plan, func(step ghstack.Step) {
+	return applyGHPlan(out, gh, target, plan)
+}
+
+// ghSyncTarget is the stack of branch ("" for the current one) as this clone
+// has it.
+func ghSyncTarget(sc *stcontext.StaccatoContext, branch string) (ghstack.Target, error) {
+	if branch == "" {
+		if err := requireBranch(sc.Git); err != nil {
+			return ghstack.Target{}, err
+		}
+		branch, _ = sc.Git.GetCurrentBranch()
+	}
+	target, err := ghstack.TargetOf(sc.Graph, branch)
+	if err != nil {
+		return ghstack.Target{}, err
+	}
+	target.IsLocalBranch = sc.Git.LocalBranchExists
+	for i, b := range target.Branches {
+		// A branch this clone knows only from origin is as it was pushed.
+		target.Branches[i].SHA, _ = sc.Git.Run("rev-parse", "--verify", "--quiet", "refs/heads/"+b.Name)
+	}
+	return target, nil
+}
+
+// ghStackClient is GitHub as origin names it, with gh stack installed.
+func ghStackClient(sc *stcontext.StaccatoContext, warnings io.Writer) (*ghstack.GH, error) {
+	if _, err := forge.Detect(sc.Git); err != nil {
+		return nil, err
+	}
+	url, err := sc.Git.GetRemoteURL("origin")
+	if err != nil {
+		return nil, fmt.Errorf("failed to get remote URL: %w", err)
+	}
+	owner, repo, err := reviews.ParseRemoteURL(url)
+	if err != nil {
+		return nil, err
+	}
+	gh := &ghstack.GH{Owner: owner, Repo: repo, Dir: sc.RepoPath, Warnings: warnings}
+	return gh, gh.Check()
+}
+
+func applyGHPlan(out io.Writer, gh *ghstack.GH, target ghstack.Target, plan ghstack.Plan) error {
+	err := ghstack.Apply(gh, target, plan, func(step ghstack.Step) {
 		fmt.Fprintln(out, describeStep(step, true))
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "GitHub's stack now matches.")

@@ -95,10 +95,6 @@ type Target struct {
 	IsLocalBranch func(string) bool
 }
 
-func (t Target) isLocalBranch(name string) bool {
-	return t.IsLocalBranch != nil && t.IsLocalBranch(name)
-}
-
 // TargetOf is the stack through branch in g: the branches below it, itself, and
 // those above it as long as there is one.
 func TargetOf(g *graph.Graph, branch string) (Target, error) {
@@ -157,6 +153,26 @@ type State struct {
 
 // Read reads what GitHub has of t.
 func Read(c Client, t Target) (State, error) {
+	st, err := readPRs(c)
+	if err != nil {
+		return State{}, err
+	}
+	var numbers []int
+	for _, b := range t.Branches {
+		numbers = append(numbers, numbersOf(st.prs[b.Name])...)
+	}
+	if len(numbers) == 0 {
+		return st, nil
+	}
+	if err := st.readStacks(c, numbers); err != nil {
+		return State{}, err
+	}
+	st.queued, err = c.Queued(st.withStacked(numbers))
+	return st, err
+}
+
+// readPRs reads the open pull requests, without those from forks.
+func readPRs(c Client) (State, error) {
 	open, err := c.OpenPRs()
 	if err != nil {
 		return State{}, err
@@ -168,20 +184,18 @@ func Read(c Client, t Target) (State, error) {
 			st.prs[pr.Head] = append(st.prs[pr.Head], pr)
 		}
 	}
-	var numbers []int
-	for _, b := range t.Branches {
-		for _, pr := range st.prs[b.Name] {
-			numbers = append(numbers, pr.Number)
-		}
-	}
-	var others []int
+	return st, nil
+}
+
+// readStacks reads the stacks that the pull requests are in.
+func (st State) readStacks(c Client, numbers []int) error {
 	for _, n := range numbers {
 		if _, known := st.stacks[n]; known {
 			continue // a pull request is in one stack at most
 		}
 		s, err := c.StackOf(n)
 		if err != nil {
-			return State{}, err
+			return err
 		}
 		if s == nil {
 			continue
@@ -189,18 +203,20 @@ func Read(c Client, t Target) (State, error) {
 		for _, pr := range s.PRs {
 			st.stacks[pr.Number] = s
 		}
-		for _, member := range s.openPRs() {
-			if !slices.Contains(numbers, member) {
-				others = append(others, member)
-			}
+	}
+	return nil
+}
+
+// withStacked are the pull requests and the open ones stacked with them.
+func (st State) withStacked(numbers []int) []int {
+	all := slices.Clone(numbers)
+	for n := range st.stacks {
+		if _, open := st.open[n]; open && !slices.Contains(numbers, n) {
+			all = append(all, n)
 		}
 	}
-	if len(numbers) > 0 {
-		if st.queued, err = c.Queued(append(numbers, others...)); err != nil {
-			return State{}, err
-		}
-	}
-	return st, nil
+	slices.Sort(all)
+	return all
 }
 
 // StepKind is what a step does.
@@ -293,16 +309,22 @@ func MakePlan(t Target, st State) (Plan, error) {
 		plan.Steps = []Step{step}
 		return plan, nil
 	}
-	for _, s := range stacksOf(st, prs) {
-		plan.unstack(st, s, prs)
+	plan.rebuild(t, st)
+	return plan, nil
+}
+
+// rebuild adds the steps that take apart the stacks of the plan's pull requests
+// and link them again.
+func (p *Plan) rebuild(t Target, st State) {
+	for _, s := range stacksOf(st, p.PRs) {
+		p.unstack(st, s, p.PRs)
 	}
 	switch {
-	case len(prs) > 1:
-		plan.Steps = append(plan.Steps, Step{Kind: StepLink, PRs: prs, Base: t.Root})
-	case prs[0].Base != t.Root:
-		plan.Steps = append(plan.Steps, Step{Kind: StepSetBase, PRs: prs, Base: t.Root})
+	case len(p.PRs) > 1:
+		p.Steps = append(p.Steps, Step{Kind: StepLink, PRs: p.PRs, Base: t.Root})
+	case p.PRs[0].Base != t.Root:
+		p.Steps = append(p.Steps, Step{Kind: StepSetBase, PRs: p.PRs, Base: t.Root})
 	}
-	return plan, nil
 }
 
 // checkBranches makes sure that the target's pull requests are certain and
@@ -469,7 +491,7 @@ func appendStep(t Target, st State, prs []PR) (Step, bool) {
 	}
 	// gh stack takes a number that is also a local branch for the branch, and
 	// pushes it.
-	if t.isLocalBranch(strconv.Itoa(s.Number)) {
+	if t.IsLocalBranch != nil && t.IsLocalBranch(strconv.Itoa(s.Number)) {
 		return Step{}, false
 	}
 	return Step{Kind: StepAppend, Stack: s.Number, PRs: prs[len(have):], Base: prs[len(have)-1].Head}, true
@@ -490,9 +512,21 @@ func Apply(c Client, t Target, plan Plan, report func(Step)) error {
 	if plan.Matches() {
 		return nil
 	}
+	if err := runSteps(c, plan.Steps, report); err != nil {
+		return err
+	}
+	if err := plan.Err(); err != nil {
+		return err
+	}
+	return verify(c, t)
+}
+
+func runSteps(c Client, steps []Step, report func(Step)) error {
 	unstacked := false
-	for _, step := range plan.Steps {
-		if unstacked && step.Kind != StepUnstack {
+	for _, step := range steps {
+		if step.Kind == StepUnstack {
+			unstacked = true
+		} else if unstacked {
 			if err := checkUnstacked(c, step.PRs); err != nil {
 				return err
 			}
@@ -503,14 +537,14 @@ func Apply(c Client, t Target, plan Plan, report func(Step)) error {
 			}
 			return err
 		}
-		unstacked = unstacked || step.Kind == StepUnstack
 		report(step)
 	}
-	if err := plan.Err(); err != nil {
-		return err
-	}
+	return nil
+}
 
-	// gh stack only warns about a base it could not change.
+// verify reads GitHub again: gh stack only warns about a base it could not
+// change.
+func verify(c Client, t Target) error {
 	st, err := Read(c, t)
 	if err != nil {
 		return fmt.Errorf("failed to check the result: %w", err)
