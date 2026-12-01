@@ -46,8 +46,12 @@ echo "$*" >> log
 changed() { rm -rf now; cp -r after now; }
 case "$1 $2" in
 "extension list") cat extensions ;;
-"pr list") cat now/prs.json ;;
-"api graphql") echo '{"data":{"repository":{}}}' ;;
+"pr list")
+  # As gh does, also with NO_COLOR.
+  case "$CLICOLOR_FORCE" in "" | 0) ;; *) printf '\033[1m' ;; esac
+  if [ -n "$GH_FORCE_TTY" ]; then printf '\033[1m'; fi
+  cat now/prs.json ;;
+"api graphql") if [ -f queue ]; then cat queue; else echo '{"data":{"repository":{}}}'; fi ;;
 "api --method") changed; echo '{}' ;;
 "api repos/acme/repo/stacks?pull_request="*)
   n="${2##*=}"
@@ -152,6 +156,64 @@ func TestGHSyncLinksByURLWithoutPushing(t *testing.T) {
 	}
 }
 
+func TestGHSyncAppendsToAStack(t *testing.T) {
+	c, _, _, before := pushedStack(t)
+	c.st("append", "f3")
+	c.commit("f3.txt", "3")
+	c.git("push", "--quiet", "origin", "f3")
+	after := ghState{stacks: map[int]string{11: stackJSON(7, 11, 12, 13)}}
+	pr := stackPRJSON(13, "f3", "f2", c.git("rev-parse", "f3"))
+	before.prs = strings.TrimSuffix(before.prs, "]") + "," + pr + "]"
+	after.prs = before.prs
+	gh := fakeStackGH(t, officialGHStack, before, after)
+
+	assertContains(t, c.st("gh-sync"), "Added #13 (f3) to the top of stack 7")
+
+	want := "stack link 7 https://github.com/acme/repo/pull/13"
+	if got := gh.writes(); len(got) != 1 || got[0] != want {
+		t.Errorf("gh was told %q, want %q", got, want)
+	}
+}
+
+func TestGHSyncReadsTheStateOfPullRequests(t *testing.T) {
+	t.Run("merged", func(t *testing.T) {
+		c, _, _, after := pushedStack(t)
+		after.stacks = map[int]string{11: strings.Replace(stackJSON(7, 10, 11, 12),
+			`"state":"open","merged_at":null`, `"state":"closed","merged_at":"2026-11-30T00:00:00Z"`, 1)}
+		fakeStackGH(t, officialGHStack, after, after)
+		assertContains(t, c.st("gh-sync"), "GitHub's stack already matches.")
+	})
+
+	t.Run("closed", func(t *testing.T) {
+		c, _, _, after := pushedStack(t)
+		after.stacks = map[int]string{11: strings.Replace(stackJSON(7, 11, 12, 13),
+			`"number":13,"state":"open"`, `"number":13,"state":"closed"`, 1)}
+		fakeStackGH(t, officialGHStack, after, after)
+		assertContains(t, c.st("gh-sync", "--dry-run"), "Would unstack stack 7")
+	})
+
+	t.Run("auto_merge", func(t *testing.T) {
+		c, _, before, after := pushedStack(t)
+		before.prs = strings.Replace(before.prs, `"autoMergeRequest":null`, `"autoMergeRequest":{"mergeMethod":"SQUASH"}`, 1)
+		gh := fakeStackGH(t, officialGHStack, before, after)
+		assertContains(t, c.stFails("gh-sync"), "#11 (f1) has auto-merge enabled")
+		if got := gh.writes(); len(got) != 0 {
+			t.Errorf("gh was told %q", got)
+		}
+	})
+
+	t.Run("queued", func(t *testing.T) {
+		c, _, before, after := pushedStack(t)
+		gh := fakeStackGH(t, officialGHStack, before, after)
+		os.WriteFile(filepath.Join(gh.dir, "queue"),
+			[]byte(`{"data":{"repository":{"p11":{"mergeQueueEntry":null},"p12":{"mergeQueueEntry":{"id":"MQE_1"}}}}}`), 0o644)
+		assertContains(t, c.stFails("gh-sync"), "#12 (f2) is in the merge queue")
+		if got := gh.writes(); len(got) != 0 {
+			t.Errorf("gh was told %q", got)
+		}
+	})
+}
+
 func TestGHSyncUnstacksFirst(t *testing.T) {
 	c, _, before, after := pushedStack(t)
 	trunk := loadGraphInDir(t, c.dir).Root
@@ -199,6 +261,14 @@ func TestGHSyncParksAReversedPullRequest(t *testing.T) {
 	if got := gh.writes(); len(got) != 1 || got[0] != want {
 		t.Errorf("gh was told %q, want %q", got, want)
 	}
+}
+
+func TestGHSyncReadsGHWhenTheUserForcesColor(t *testing.T) {
+	c, _, _, after := pushedStack(t)
+	fakeStackGH(t, officialGHStack, after, after)
+	t.Setenv("CLICOLOR_FORCE", "1")
+	t.Setenv("GH_FORCE_TTY", "80")
+	assertContains(t, c.st("gh-sync"), "GitHub's stack already matches.")
 }
 
 func TestGHSyncNamesSkippedBranches(t *testing.T) {

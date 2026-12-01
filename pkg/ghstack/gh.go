@@ -218,7 +218,7 @@ func (gh *GH) command(args ...string) *exec.Cmd {
 		"GH_REPO=github.com/"+gh.Owner+"/"+gh.Repo,
 		"GH_PROMPT_DISABLED=1",
 		"GH_FORCE_TTY=",
-		"NO_COLOR=1",
+		"CLICOLOR_FORCE=0",
 	)
 	return cmd
 }

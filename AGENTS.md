@@ -19,6 +19,7 @@ st/
 │   ├── new.go, append.go, insert.go, restack.go, continue.go
 │   ├── backup.go, restore.go, log.go, status.go, pr.go
 │   ├── split.go           # split describe/apply (thin wrapper over pkg/split)
+│   ├── gh_sync.go         # gh-sync command (thin wrapper over pkg/ghstack)
 │   ├── exec.go            # exec command (thin wrapper over pkg/stackexec)
 │   ├── graph_transfer.go  # graph export/import (thin wrapper over pkg/transfer)
 │   ├── version.go, update.go  # st version, st update (pkg/version, pkg/selfupdate)
@@ -34,6 +35,7 @@ st/
 │   ├── attach/            # Lazy attachment logic
 │   ├── split/             # Split one branch into stacked branches from a plan
 │   ├── stackexec/         # Run a command on every branch of a lineage
+│   ├── ghstack/           # Make GitHub's stacks (gh-stack extension) match the graph
 │   ├── stackmeta/         # Per-branch metadata refs: merge, push, prune
 │   ├── transfer/          # Graph export document and per-branch import merge
 │   ├── version/           # The binary's version (stamped at release build)
@@ -109,6 +111,15 @@ st/
 - Branches are visited parents-first with siblings in name order (`lineage`), because `Graph.GetChildren` iterates a map
 - Same mechanism as `--exec` in `pkg/split/verify.go`, but separate code: a fix to process or signal handling in one probably belongs in the other too
 
+#### pkg/ghstack
+- `cmd/st/gh_sync.go` is a thin wrapper over it. Built against gh-stack v0.3.0; `minVersion` is the oldest version whose behavior is known
+- `TargetOf(g, branch)`: the line through a branch (a fork above is an error). `Read`, then `MakePlan` (pure), then `Apply`, which reads again and compares: `gh stack link` exits 0 when it could not change a base
+- `Client` is the seam; `GH` is the real one. It reads GitHub's Stacks REST API, because `gh stack view` reads gh-stack's local file. It writes with `gh stack unstack <number>` and `gh stack link`
+- **Pass `gh stack link` pull request addresses only**: a branch name, or a number that is also a local branch, makes it push and open pull requests
+- **Never link pull requests that are stacked in another order**: `link` only appends, and changes bases before it finds that out. Unstack first
+- `gh stack` exits 0 when the extension is missing, so `Check` reads `gh extension list`, and requires the repository `github/gh-stack`
+- Parking (`park`): with unpushed branches, a pull request whose base is above its branch moves to the root before the push, which would otherwise mark it as merged
+
 #### pkg/transfer
 - `cmd/st/graph_transfer.go` is a thin wrapper over it
 - `Document` (`format`, `kind`, `root`, ordered `branches`) is an exchange format, not storage: it is not `graph.json`. Raise `Format` only for a change an older st cannot read; `Decode` refuses a newer format and ignores unknown fields
@@ -182,6 +193,7 @@ Both `attachTUI` and `switchTUI` in `cmd/st/`:
 | `split describe [branch]` | JSON inventory of a branch for planning a split | — |
 | `split apply <plan.json\|->` | Split a branch into stacked branches from a JSON plan | `--dry-run`, `--exec`, `--json` |
 | `exec <command>` | Run a command on every branch of the current lineage, report pass/fail per branch | `--fail-fast`, `--json` |
+| `gh-sync [branch]` | Make GitHub's stack (`gh stack`) match the graph | `--dry-run` |
 | `version` | Print the version (`dev` for a build from source) | `--json` |
 | `update` | Install the newest release over the running binary | `--check`, `--json` |
 
