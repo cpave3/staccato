@@ -41,6 +41,7 @@ jobs:
 
       - name: Update coverage badge
         if: github.ref == 'refs/heads/main'
+        continue-on-error: true # a failed upload says nothing about the tests
         uses: schneegans/dynamic-badges-action@v1.7.0
         with:
           auth: ${{ secrets.GIST_TOKEN }}
