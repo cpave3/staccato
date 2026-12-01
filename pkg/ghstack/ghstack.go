@@ -100,6 +100,8 @@ func (t Target) isLocalBranch(name string) bool {
 type State struct {
 	// prs are the open pull requests of the repository by head branch.
 	prs map[string][]PR
+	// open are the same pull requests by number.
+	open map[int]PR
 	// stacks are the stacks that the target's pull requests are in, by number
 	// of the pull request.
 	stacks map[int]*Stack
@@ -112,9 +114,10 @@ func Read(c Client, t Target) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
-	st := State{prs: map[string][]PR{}, stacks: map[int]*Stack{}}
+	st := State{prs: map[string][]PR{}, open: map[int]PR{}, stacks: map[int]*Stack{}}
 	for _, pr := range open {
 		if !pr.Fork {
+			st.open[pr.Number] = pr
 			st.prs[pr.Head] = append(st.prs[pr.Head], pr)
 		}
 	}
@@ -124,6 +127,7 @@ func Read(c Client, t Target) (State, error) {
 			numbers = append(numbers, pr.Number)
 		}
 	}
+	var others []int
 	for _, n := range numbers {
 		if _, known := st.stacks[n]; known {
 			continue // a pull request is in one stack at most
@@ -138,9 +142,14 @@ func Read(c Client, t Target) (State, error) {
 		for _, pr := range s.PRs {
 			st.stacks[pr.Number] = s
 		}
+		for _, member := range s.openPRs() {
+			if !slices.Contains(numbers, member) {
+				others = append(others, member)
+			}
+		}
 	}
 	if len(numbers) > 0 {
-		if st.queued, err = c.Queued(numbers); err != nil {
+		if st.queued, err = c.Queued(append(numbers, others...)); err != nil {
 			return State{}, err
 		}
 	}
@@ -170,6 +179,17 @@ type Step struct {
 // Plan is what makes GitHub match.
 type Plan struct {
 	Steps []Step
+	// Leaving are the pull requests that are not the target's and are taken
+	// out of their stack.
+	Leaving []Leaving
+}
+
+// Leaving is a pull request that leaves its stack and keeps its base.
+type Leaving struct {
+	Number int
+	Head   string
+	Base   string
+	Stack  int
 }
 
 // Matches reports whether GitHub has the stack already.
@@ -189,10 +209,32 @@ func MakePlan(t Target, st State) (Plan, error) {
 		return plan, nil
 	}
 	for _, s := range stacksOf(st, prs) {
-		plan.Steps = append(plan.Steps, Step{Kind: StepUnstack, Stack: s.Number})
+		plan.unstack(st, s, prs)
 	}
-	plan.Steps = append(plan.Steps, Step{Kind: StepLink, PRs: prs, Base: t.Root})
+	switch {
+	case len(prs) > 1:
+		plan.Steps = append(plan.Steps, Step{Kind: StepLink, PRs: prs, Base: t.Root})
+	case prs[0].Base != t.Root:
+		plan.Steps = append(plan.Steps, Step{Kind: StepSetBase, PRs: prs, Base: t.Root})
+	}
 	return plan, nil
+}
+
+// unstack adds the step that takes s apart, and the pull requests that leave
+// it for good because they are not in prs.
+func (p *Plan) unstack(st State, s *Stack, prs []PR) {
+	step := Step{Kind: StepUnstack, Stack: s.Number}
+	for _, n := range s.openPRs() {
+		pr, known := st.open[n]
+		if !known || st.queued[n] {
+			continue // a queued one stays in the stack
+		}
+		step.PRs = append(step.PRs, pr)
+		if !slices.Contains(prs, pr) {
+			p.Leaving = append(p.Leaving, Leaving{Number: n, Head: pr.Head, Base: pr.Base, Stack: s.Number})
+		}
+	}
+	p.Steps = append(p.Steps, step)
 }
 
 // wanted are the pull requests of the target, bottom up.
@@ -288,11 +330,48 @@ func list(prs []PR) string {
 // Apply carries out the plan and checks the result. report is called after
 // each step.
 func Apply(c Client, t Target, plan Plan, report func(Step)) error {
+	if plan.Matches() {
+		return nil
+	}
+	unstacked := false
 	for _, step := range plan.Steps {
+		if unstacked && step.Kind != StepUnstack {
+			if err := checkUnstacked(c, step.PRs); err != nil {
+				return err
+			}
+		}
 		if err := run(c, step); err != nil {
+			if unstacked && step.Kind == StepLink {
+				return fmt.Errorf("%w\n%s are not linked into a stack now: run 'st gh-sync' again", err, list(step.PRs))
+			}
 			return err
 		}
+		unstacked = unstacked || step.Kind == StepUnstack
 		report(step)
+	}
+
+	// gh stack only warns about a base it could not change.
+	st, err := Read(c, t)
+	if err != nil {
+		return fmt.Errorf("failed to check the result: %w", err)
+	}
+	if wrong := mismatches(t, st, wanted(t, st)); len(wrong) > 0 {
+		return fmt.Errorf("GitHub's stack still does not match: %s", strings.Join(wrong, "; "))
+	}
+	return nil
+}
+
+// checkUnstacked makes sure that the pull requests are in no stack, where gh
+// stack would change their bases and then fail.
+func checkUnstacked(c Client, prs []PR) error {
+	for _, pr := range prs {
+		s, err := c.StackOf(pr.Number)
+		if err != nil {
+			return err
+		}
+		if s != nil {
+			return fmt.Errorf("#%d (%s) is still in stack %d after unstacking it: see why on GitHub, then run 'st gh-sync' again", pr.Number, pr.Head, s.Number)
+		}
 	}
 	return nil
 }
