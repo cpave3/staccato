@@ -2,6 +2,7 @@ package context
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 
@@ -292,12 +293,21 @@ func (sc *StaccatoContext) Save() error {
 		// The shared ref may be gone (a fetch can prune it); it is rewritten.
 		before = nil
 	}
+	restore, err := sc.Meta().Snapshot()
+	if err != nil {
+		return err
+	}
 	notices, err := sc.Meta().Save(before, sc.Graph)
 	if err != nil {
 		return err
 	}
 	sc.Notices = append(sc.Notices, notices...)
-	return sc.write()
+	if err := sc.write(); err != nil {
+		// Metadata of a graph that was not stored would be taken for another
+		// clone's by the next command.
+		return errors.Join(err, restore())
+	}
+	return nil
 }
 
 // write persists the graph alone.

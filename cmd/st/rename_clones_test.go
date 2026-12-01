@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -502,4 +503,78 @@ func TestRenameThatGitRefusesInAnotherCloneIsTold(t *testing.T) {
 	if b.hasBranch("f2") || !b.hasBranch("g2") {
 		t.Errorf("a later sync did not follow:\n%s", b.git("branch"))
 	}
+}
+
+func TestRenameToTheNameOfATagInAnotherCloneStopsItsSync(t *testing.T) {
+	_, b, _, trunk := renamedPair(t, nil)
+	b.git("tag", "g2", trunk)
+	b.git("checkout", "--quiet", "f2")
+	b.commit("from-b.txt", "b")
+	mine := b.git("rev-parse", "f2")
+	meta := b.remoteMeta()["g2"]
+
+	out, err := b.try("sync")
+
+	if err == nil {
+		t.Errorf("sync exited 0:\n%s", out)
+	}
+	assertContains(t, out, "'f2' was renamed to 'g2' in another clone, but there is a tag 'g2' here")
+	if !b.hasBranch("f2") || b.git("rev-parse", "refs/heads/f2") != mine {
+		t.Errorf("f2 and its unpushed work are gone:\n%s", b.git("branch", "-v"))
+	}
+	if b.hasBranch("g2") {
+		t.Error("g2 was made beside the tag")
+	}
+	if got := b.remoteMeta()["g2"]; got != meta {
+		t.Errorf("g2's metadata on the remote went from %s to %q", meta, got)
+	}
+
+	b.git("tag", "-d", "g2")
+	b.st("sync")
+	b.wantFollowed(trunk)
+	if got := b.git("rev-parse", "g2"); got != mine {
+		t.Errorf("g2 is at %s, want B's %s", got, mine)
+	}
+}
+
+func TestRenameThatCannotBeRecordedCanBeTriedAgainWherePublished(t *testing.T) {
+	a, _, _, trunk := pair(t, "f1", "f2", "f3")
+	a.git("checkout", "--quiet", "f2")
+	a.st("log")
+	stack := filepath.Join(a.dir, ".git", "stack")
+	file := filepath.Join(stack, "graph.json")
+	before := a.state()
+	meta := func() string { return a.git("for-each-ref", "refs/staccato", "refs/staccato-remote") }
+	synced := func() string {
+		data, err := os.ReadFile(filepath.Join(stack, "synced.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	metaBefore, syncedBefore := meta(), synced()
+	if err := os.Chmod(file, 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := a.try("rename", "g2")
+
+	if err == nil {
+		t.Skip("the file could be written all the same, as root can")
+	}
+	assertContains(t, out, "failed to save graph")
+	if got := meta(); got != metaBefore {
+		t.Errorf("metadata:\n%s\nwant:\n%s", got, metaBefore)
+	}
+	if got := synced(); got != syncedBefore {
+		t.Errorf("synced.json:\n%s\nwant:\n%s", got, syncedBefore)
+	}
+	a.wantUnchanged(before)
+
+	if err := os.Chmod(file, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.st("rename", "g2")
+	a.st("sync")
+	a.wantFollowed(trunk)
 }

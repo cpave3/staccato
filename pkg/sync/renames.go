@@ -25,15 +25,12 @@ type Renamed struct {
 // It returns the branch that is checked out, which was current, and the branch
 // whose lineage the sync is for: the same, unless that left the stack.
 func followRenames(sc *stcontext.StaccatoContext, result *Result, current string, dryRun bool) (checkedOut, lineageOf string, err error) {
-	renames, err := sc.Meta().Renames(sc.Graph)
+	renames, err := renamesToFollow(sc)
 	if err != nil {
-		return current, current, fmt.Errorf("failed to look for branches renamed in another clone: %w", err)
+		return current, current, err
 	}
 	checkedOut, lineageOf = current, current
 	for _, r := range renames {
-		if r.ToLocal && r.Edited {
-			continue // told as taken out of its stack
-		}
 		if dryRun {
 			result.Notices = append(result.Notices, fmt.Sprintf("'%s' was renamed to '%s' in another clone; 'st sync' will follow", r.From, r.To))
 			continue
@@ -50,6 +47,27 @@ func followRenames(sc *stcontext.StaccatoContext, result *Result, current string
 		checkedOut = lineageOf
 	}
 	return checkedOut, lineageOf, nil
+}
+
+// renamesToFollow returns the renames that are to be made here. A branch that
+// would share its name with a tag stops the sync: git takes the name for the
+// tag, and so would the sync, which deletes what it finds merged.
+func renamesToFollow(sc *stcontext.StaccatoContext) ([]stackmeta.Rename, error) {
+	renames, err := sc.Meta().Renames(sc.Graph)
+	if err != nil {
+		return nil, fmt.Errorf("failed to look for branches renamed in another clone: %w", err)
+	}
+	var follow []stackmeta.Rename
+	for _, r := range renames {
+		if r.ToLocal && r.Edited {
+			continue // told as taken out of its stack
+		}
+		if sc.Git.RefExists("refs/tags/" + r.To) {
+			return nil, fmt.Errorf("'%s' was renamed to '%s' in another clone, but there is a tag '%s' here: rename or delete the tag, then run 'st sync' again", r.From, r.To, r.To)
+		}
+		follow = append(follow, r)
+	}
+	return follow, nil
 }
 
 // followRename makes one rename here and tells result of it. It reports whether

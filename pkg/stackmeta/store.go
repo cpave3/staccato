@@ -306,6 +306,44 @@ func (s *Store) Save(before, after *graph.Graph) (notices []string, err error) {
 	return notices, err
 }
 
+// Snapshot returns a function that puts the local metadata and its records back
+// as they are now, for a Save whose graph could not be stored.
+func (s *Store) Snapshot() (restore func() error, err error) {
+	if !s.enabled && !s.published() {
+		return func() error { return nil }, nil
+	}
+	was, err := s.readRefs()
+	if err != nil {
+		return nil, err
+	}
+	recorded := s.published()
+	synced, err := s.loadSynced()
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		is, err := s.readRefs()
+		if err != nil {
+			return err
+		}
+		changes := map[string]string{}
+		for name := range is.local {
+			changes[name] = "" // unless it was there
+		}
+		maps.Copy(changes, was.local)
+		if err := s.updateRefs(RefPrefix, changes); err != nil {
+			return err
+		}
+		if recorded {
+			return s.saveSynced(synced)
+		}
+		if err := os.Remove(s.syncedPath()); !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}, nil
+}
+
 // samePlace reports that a branch of after has nothing new to tell other clones.
 func samePlace(before, after *graph.Graph, name string) bool {
 	was, ok := before.Branches[name]

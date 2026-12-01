@@ -34,7 +34,8 @@ to move to the new name. Until the old branch is deleted there, the branch canno
 be given its old name back.
 
 If stacks are published ('st graph publish'), another clone that has the branch
-renames its own at its next 'st sync', once this one has synced. With an earlier st
+renames its own at its next 'st sync', once this one has synced; a tag of the
+new name there stops that sync. With an earlier st
 it keeps both names, until 'st detach' of the old one. A graph shared between
 machines ('st graph share') does not rename the other machine's branch: run
 'git branch -m' there before its next 'st sync'.`,

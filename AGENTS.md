@@ -130,6 +130,7 @@ st/
 - Push only branches that went through `TakePublished` in the same run, and metadata only when a clone that has nothing but origin could place it (`unplaced`)
 - An earlier st changes `graph.json` alone: a branch that was in the file (`agreed.Stacked`) and is missing from a readable one was taken out by it
 - **Renames.** `Graph.Renamed` (earlier name → current one) holds the names other clones may still use; it is kept on the graph because `graph.Branch` is compared with `==`. `st rename` records one only if origin has the old name's metadata, and the document carries them as `renamed_from`. `Reconcile` copies them from the local metadata to the graph, and `followRenames` in `pkg/sync` renames the branch here (`Renames`, `StaccatoContext.ReplaceRenamed`, `MoveAgreed`) before the lineage is worked out. A name that comes into use again (`AddBranch`) is no longer an earlier one. Only a branch that origin once had counts as the renamed one
+- `StaccatoContext.Save` writes the metadata before the graph, and puts it back (`Snapshot`) if the graph cannot be stored: metadata without its graph entry would come back as another clone's branch
 - `Orphans` asks `ls-remote`, because a single-branch clone has no tracking refs for other branches
 - `Setup` adds the fetch refspec, and `FetchOnce` runs right after, once per clone that publishes, non-interactively (no terminal, no askpass, 20s timeout). It is the only network access outside a command that says it uses the network
 
