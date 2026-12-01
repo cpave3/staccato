@@ -190,3 +190,51 @@ func TestGraph_CreatesDirectoryOnSave(t *testing.T) {
 		t.Error("expected file to be created in nested directory")
 	}
 }
+
+func TestRenameBranchKeepsItsPlaceInTheStack(t *testing.T) {
+	g := NewGraph("main")
+	g.AddBranch("a", "main", "base-a", "head-a")
+	g.AddBranch("b", "a", "base-b", "head-b")
+	g.AddBranch("c", "b", "base-c", "head-c")
+	g.AddBranch("d", "b", "base-d", "head-d")
+
+	if err := g.RenameBranch("b", "bb"); err != nil {
+		t.Fatalf("RenameBranch: %v", err)
+	}
+
+	want := map[string]Branch{
+		"a":  {Name: "a", Parent: "main", BaseSHA: "base-a", HeadSHA: "head-a"},
+		"bb": {Name: "bb", Parent: "a", BaseSHA: "base-b", HeadSHA: "head-b"},
+		"c":  {Name: "c", Parent: "bb", BaseSHA: "base-c", HeadSHA: "head-c"},
+		"d":  {Name: "d", Parent: "bb", BaseSHA: "base-d", HeadSHA: "head-d"},
+	}
+	if len(g.Branches) != len(want) {
+		t.Errorf("got %d branches, want %d", len(g.Branches), len(want))
+	}
+	for name, w := range want {
+		if got, ok := g.GetBranch(name); !ok || *got != w {
+			t.Errorf("%s = %+v, want %+v", name, got, w)
+		}
+	}
+}
+
+func TestRenameBranchRefuses(t *testing.T) {
+	for name, names := range map[string][2]string{
+		"a branch it does not have": {"missing", "new"},
+		"the root":                  {"main", "new"},
+		"the name of another":       {"a", "b"},
+		"the name of the root":      {"a", "main"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGraph("main")
+			g.AddBranch("a", "main", "base-a", "head-a")
+			g.AddBranch("b", "a", "base-b", "head-b")
+			if err := g.RenameBranch(names[0], names[1]); err == nil {
+				t.Fatal("expected an error")
+			}
+			if len(g.Branches) != 2 || g.Branches["b"].Parent != "a" {
+				t.Errorf("the graph changed: %+v", g.Branches)
+			}
+		})
+	}
+}

@@ -18,6 +18,7 @@ st/
 │   ├── switch.go          # switchTUI model + switch command
 │   ├── new.go, append.go, insert.go, restack.go, continue.go
 │   ├── backup.go, restore.go, log.go, status.go, pr.go
+│   ├── rename.go          # rename command (checks, git branch -m, graph, backups)
 │   ├── split.go           # split describe/apply (thin wrapper over pkg/split)
 │   ├── exec.go            # exec command (thin wrapper over pkg/stackexec)
 │   ├── graph_transfer.go  # graph export/import (thin wrapper over pkg/transfer)
@@ -136,7 +137,7 @@ st/
 - E2E tests of `st update` must run a copy of a stamped build in a temp dir, never the shared test binary, which it would replace
 
 #### pkg/hooks
-- `Event` type with constants: `PostPRCreate`, `PostPRView`, `PostBranchCreate`, `PostBranchDelete`, `PostRestack`, `PostRestackConflict`, `PostSync`, `PostAttach`, `PreSync`, `PreRestack`
+- `Event` type with constants: `PostPRCreate`, `PostPRView`, `PostBranchCreate`, `PostBranchDelete`, `PostBranchRename`, `PostRestack`, `PostRestackConflict`, `PostSync`, `PostAttach`, `PreSync`, `PreRestack`
 - `Context` struct: `Event`, `RepoPath`, `Branch`, `Data map[string]any` — marshalled as JSON to hook stdin
 - `Runner` struct: Created with `NewRunner(repoPath)`, discovers hooks from two directories:
   - Global: `~/.config/staccato/hooks/<event>/`
@@ -173,6 +174,7 @@ Both `attachTUI` and `switchTUI` in `cmd/st/`:
 | `insert <branch>` | Insert before current, reparent+restack downstream, checkout new | — |
 | `restack` | Rebase lineage onto parents | `--to-current` |
 | `continue` | Resume restack after conflict | — |
+| `rename [branch] <new-name>` | Rename a branch, keeping parent, children and base; no network | — |
 | `attach [branch]` | Adopt branch into stack (TUI or auto) | `--auto`, `--parent` |
 | `restore [branch]` | Restore from automatic backup | `--all` |
 | `sync` | Fetch, drop merged, restack, push; refused pushes exit 1 | `--dry-run`, `--down`, `--json` |

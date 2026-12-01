@@ -362,6 +362,7 @@ For a stack pushed without its metadata, such as one made before st did this,
 ## More
 
 - Adopt a branch made outside st: ` + "`st attach <branch> --parent <parent>`" + `.
+- Rename a branch, keeping its place in the stack: ` + "`st rename --help`" + `.
 - Find out which branches of a stack build: ` + "`st exec --help`" + `.
 - Split a branch that is too large to review: ` + "`st split --help`" + `.
 - Get the pull request link of every branch: ` + "`st pr list`" + `.

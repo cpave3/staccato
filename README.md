@@ -80,6 +80,7 @@ Every command documents itself: `st --help` lists them all with examples, `st <c
 | `st restack`          | Restack stack in topological order                 | `--to-current`                |
 | `st continue`         | Resume restack after conflict resolution           |                               |
 | `st attach [branch]`  | Interactively adopt/relocate a branch in the stack | `--auto`, `--parent <branch>` |
+| `st rename [branch] <new-name>` | Rename a branch and keep its place in the stack |                     |
 | `st switch`           | Interactive branch switcher                        |                               |
 | `st log`              | Display stack hierarchy                            | `--json`                      |
 | `st sync`             | Fetch, detect merged branches, restack & push      | `--dry-run`, `--down`         |
@@ -106,6 +107,10 @@ Adopts existing branches into the stack. Always launches an interactive TUI, eve
 - **`r` keybinding**: Press `r` in the TUI to manually designate any branch as root
 - **`--parent <branch>`**: Skip the TUI and specify the parent directly. Works for both new and already-tracked branches. Trunk names are auto-detected as root.
 - **`--auto`**: Automatically select the best parent candidate (skip TUI)
+
+### `st rename`
+
+Renames the git branch and st's record of it together, keeping the parent, the children and the recorded base, so nothing has to be restacked. It uses no network. GitHub cannot move a pull request to another branch, so a branch that was pushed, and its pull request, stay on origin under the old name; `st rename` says so and prints the steps for moving to the new name. While the old pull request is open, `st graph repair --from-prs` can put the old name back in the stack.
 
 ### `st sync`
 
@@ -282,6 +287,7 @@ chmod +x .staccato/hooks/post-pr-create/notify.sh
 | `post-pr-view`         | After `st pr view` displays a PR               |
 | `post-branch-create`   | After `st new`, `st append`, `st insert`       |
 | `post-branch-delete`   | After `st delete` or `st delete-stack`          |
+| `post-branch-rename`   | After `st rename` (`data` has `old_name`)       |
 | `post-restack`         | After `st restack` completes successfully      |
 | `post-restack-conflict`| When `st restack` stops on a conflict          |
 | `post-sync`            | After `st sync` completes                      |

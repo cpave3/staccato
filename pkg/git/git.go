@@ -433,6 +433,42 @@ func (r *Runner) DeleteBranch(name string, force bool) error {
 	return err
 }
 
+// RenameBranch renames a local branch, in whichever worktree it is checked
+// out. It fails when there is a branch of the new name.
+func (r *Runner) RenameBranch(oldName, newName string) error {
+	_, err := r.Run("branch", "-m", oldName, newName)
+	return err
+}
+
+// Tracks reports whether a local branch's upstream is remote's branch of the
+// given name.
+func (r *Runner) Tracks(branch, remote, name string) bool {
+	remoteName, _ := r.Run("config", "--get", "branch."+branch+".remote")
+	merge, _ := r.Run("config", "--get", "branch."+branch+".merge")
+	return remoteName == remote && merge == "refs/heads/"+name
+}
+
+// UnsetUpstream makes a local branch track nothing.
+func (r *Runner) UnsetUpstream(branch string) error {
+	_, err := r.Run("branch", "--unset-upstream", branch)
+	return err
+}
+
+// Worktrees returns the path of every worktree of the repository.
+func (r *Runner) Worktrees() ([]string, error) {
+	output, err := r.Run("worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, line := range strings.Split(output, "\n") {
+		if path, ok := strings.CutPrefix(line, "worktree "); ok {
+			paths = append(paths, path)
+		}
+	}
+	return paths, nil
+}
+
 // BranchWorktree returns the path of the worktree where branch is checked out.
 func (r *Runner) BranchWorktree(branch string) (string, bool, error) {
 	output, err := r.Run("worktree", "list", "--porcelain")

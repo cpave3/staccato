@@ -21,6 +21,7 @@ const (
 	PostPRView          Event = "post-pr-view"
 	PostBranchCreate    Event = "post-branch-create"
 	PostBranchDelete    Event = "post-branch-delete"
+	PostBranchRename    Event = "post-branch-rename"
 	PostRestack         Event = "post-restack"
 	PostRestackConflict Event = "post-restack-conflict"
 	PostSync            Event = "post-sync"

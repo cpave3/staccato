@@ -86,6 +86,7 @@ one below them changes. Commit with git as usual.`,
 	rootCmd.AddCommand(continueCmd())
 	rootCmd.AddCommand(abortCmd())
 	rootCmd.AddCommand(moveCmd())
+	rootCmd.AddCommand(renameCmd())
 	rootCmd.AddCommand(attachCmd())
 	rootCmd.AddCommand(detachCmd())
 	rootCmd.AddCommand(deleteCmd())

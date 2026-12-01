@@ -29,6 +29,7 @@ st top && st restack          # after committing to a lower branch: restack from
 git add <files> && st continue    # after resolving a restack conflict; st abort gives up
 st sync                       # fetch, drop merged branches, restack, push
 st pr make --title "..." --description "..."    # pull request into the parent branch
+st rename <new-name>          # rename the current branch and keep its place in the stack
 st attach <branch> --parent <parent>            # adopt a branch made outside st
 st exec "<build command>"     # which branches of the stack build?
 st split --help               # split a branch that is too large to review
@@ -42,6 +43,7 @@ st graph which                # does this clone publish its stacks? (off by defa
 - **Commit with git, move branches with st.** Do not `git rebase` a stacked branch by hand: `st restack`, `st modify`, `st move` and `st insert` rebase the branches above it too and keep st's record right.
 - **Commit or stash before a command that restacks.** Those commands back the branches up first, and `st abort` or `st restore` puts them back.
 - **`st restack` runs from the tip.** From a branch with children it refuses unless `--to-current` is given, which leaves the branches above untouched.
+- **Rename with `st rename`, not `git branch -m`.** The stack's record follows it. It leaves the pushed branch and its pull request under the old name, and prints how to move them.
 - **A conflict pauses the restack.** Resolve the files, `git add` them, `st continue`. It can stop again on a later branch.
 - **Use the non-interactive forms.** `st switch`, `st backup clean`, and `st attach` without `--parent` or `--auto` open a terminal UI. Use `git checkout <branch>` and `st attach --parent` instead. Pass `--title` and `--description` to `st pr make`, or `gh` will prompt.
 - **`st exec` checks branches; it does not change them.** Fix a failing branch by checking it out and committing, then restack.

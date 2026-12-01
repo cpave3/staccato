@@ -75,6 +75,24 @@ func (g *Graph) RemoveBranch(name string) {
 	delete(g.Branches, name)
 }
 
+// RenameBranch gives a branch another name. Its parent, base and head stay as
+// they are, and its children follow.
+func (g *Graph) RenameBranch(oldName, newName string) error {
+	branch, exists := g.Branches[oldName]
+	if !exists {
+		return fmt.Errorf("branch %s not found in graph", oldName)
+	}
+	if _, taken := g.Branches[newName]; taken || newName == g.Root {
+		return fmt.Errorf("the graph already has a branch %s", newName)
+	}
+	renamed := *branch
+	renamed.Name = newName
+	delete(g.Branches, oldName)
+	g.Branches[newName] = &renamed
+	g.ReparentChildren(oldName, newName)
+	return nil
+}
+
 // GetChildren returns all branches that have the given branch as their parent
 func (g *Graph) GetChildren(parentName string) []*Branch {
 	var children []*Branch
