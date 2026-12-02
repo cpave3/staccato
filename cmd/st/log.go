@@ -1,8 +1,6 @@
 package main
 
 import (
-	"sort"
-
 	"github.com/cpave3/staccato/pkg/graph"
 	"github.com/spf13/cobra"
 )
@@ -64,18 +62,8 @@ st log --json`,
 // stackTree builds the tree of branches stacked on branch.
 func stackTree(g *graph.Graph, branch, currentBranch string) stackNode {
 	node := stackNode{Branch: branch, Current: branch == currentBranch}
-	for _, child := range childNames(g, branch) {
+	for _, child := range g.ChildNames(branch) {
 		node.Children = append(node.Children, stackTree(g, child, currentBranch))
 	}
 	return node
-}
-
-// childNames returns the names of a branch's children in a stable order.
-func childNames(g *graph.Graph, parent string) []string {
-	var names []string
-	for _, child := range g.GetChildren(parent) {
-		names = append(names, child.Name)
-	}
-	sort.Strings(names)
-	return names
 }

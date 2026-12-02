@@ -42,17 +42,25 @@ type ghUser struct {
 	Login string `json:"login"`
 }
 
-// FetchInlineComments fetches inline code review comments for a PR.
-func FetchInlineComments(owner, repo string, prNumber int) ([]FeedbackItem, error) {
-	endpoint := fmt.Sprintf("repos/%s/%s/pulls/%d/comments", owner, repo, prNumber)
+// fetchList reads a GitHub API endpoint that returns a JSON list. what names
+// the list in errors.
+func fetchList[T any](endpoint, what string, prNumber int) ([]T, error) {
 	data, err := ghAPI(endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("fetch inline comments for PR #%d: %w", prNumber, err)
+		return nil, fmt.Errorf("fetch %s for PR #%d: %w", what, prNumber, err)
 	}
+	var list []T
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil, fmt.Errorf("parse %s for PR #%d: %w", what, prNumber, err)
+	}
+	return list, nil
+}
 
-	var comments []ghInlineComment
-	if err := json.Unmarshal(data, &comments); err != nil {
-		return nil, fmt.Errorf("parse inline comments for PR #%d: %w", prNumber, err)
+// FetchInlineComments fetches inline code review comments for a PR.
+func FetchInlineComments(owner, repo string, prNumber int) ([]FeedbackItem, error) {
+	comments, err := fetchList[ghInlineComment](fmt.Sprintf("repos/%s/%s/pulls/%d/comments", owner, repo, prNumber), "inline comments", prNumber)
+	if err != nil {
+		return nil, err
 	}
 
 	var items []FeedbackItem
@@ -85,48 +93,29 @@ func FetchInlineComments(owner, repo string, prNumber int) ([]FeedbackItem, erro
 
 // FetchReviews fetches formal review submissions for a PR.
 func FetchReviews(owner, repo string, prNumber int) ([]FeedbackItem, error) {
-	endpoint := fmt.Sprintf("repos/%s/%s/pulls/%d/reviews", owner, repo, prNumber)
-	data, err := ghAPI(endpoint)
+	reviews, err := fetchList[ghReview](fmt.Sprintf("repos/%s/%s/pulls/%d/reviews", owner, repo, prNumber), "reviews", prNumber)
 	if err != nil {
-		return nil, fmt.Errorf("fetch reviews for PR #%d: %w", prNumber, err)
+		return nil, err
 	}
-
-	var reviews []ghReview
-	if err := json.Unmarshal(data, &reviews); err != nil {
-		return nil, fmt.Errorf("parse reviews for PR #%d: %w", prNumber, err)
+	comments := make([]ghIssueComment, len(reviews))
+	for i, r := range reviews {
+		comments[i] = ghIssueComment{ID: r.ID, User: r.User, Body: r.Body, CreatedAt: r.SubmittedAt}
 	}
-
-	var items []FeedbackItem
-	for _, r := range reviews {
-		body := strings.TrimSpace(r.Body)
-		if body == "" {
-			continue
-		}
-		items = append(items, FeedbackItem{
-			PR:        prNumber,
-			Author:    r.User.Login,
-			Type:      "review",
-			Body:      body,
-			CreatedAt: r.SubmittedAt,
-			ID:        r.ID,
-		})
-	}
-	return items, nil
+	return textItems(prNumber, "review", comments), nil
 }
 
 // FetchIssueComments fetches general conversation comments for a PR.
 func FetchIssueComments(owner, repo string, prNumber int) ([]FeedbackItem, error) {
-	endpoint := fmt.Sprintf("repos/%s/%s/issues/%d/comments", owner, repo, prNumber)
-	data, err := ghAPI(endpoint)
+	comments, err := fetchList[ghIssueComment](fmt.Sprintf("repos/%s/%s/issues/%d/comments", owner, repo, prNumber), "issue comments", prNumber)
 	if err != nil {
-		return nil, fmt.Errorf("fetch issue comments for PR #%d: %w", prNumber, err)
+		return nil, err
 	}
+	return textItems(prNumber, "general", comments), nil
+}
 
-	var comments []ghIssueComment
-	if err := json.Unmarshal(data, &comments); err != nil {
-		return nil, fmt.Errorf("parse issue comments for PR #%d: %w", prNumber, err)
-	}
-
+// textItems turns comments that are not tied to a line into feedback of type
+// kind, leaving out those with no text.
+func textItems(prNumber int, kind string, comments []ghIssueComment) []FeedbackItem {
 	var items []FeedbackItem
 	for _, c := range comments {
 		body := strings.TrimSpace(c.Body)
@@ -136,13 +125,13 @@ func FetchIssueComments(owner, repo string, prNumber int) ([]FeedbackItem, error
 		items = append(items, FeedbackItem{
 			PR:        prNumber,
 			Author:    c.User.Login,
-			Type:      "general",
+			Type:      kind,
 			Body:      body,
 			CreatedAt: c.CreatedAt,
 			ID:        c.ID,
 		})
 	}
-	return items, nil
+	return items
 }
 
 // FetchPRReviews fetches all three types of comments for a single PR concurrently,

@@ -103,7 +103,7 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (result *Result, err error
 		return nil, fmt.Errorf("the stack has no branches to run on — create one with 'st new' or 'st append'")
 	}
 
-	if dirty, err := trackedChanges(sc); err != nil {
+	if dirty, err := sc.Git.TrackedChanges(); err != nil {
 		return nil, err
 	} else if dirty != "" {
 		return nil, fmt.Errorf("st exec checks out each branch in turn, and uncommitted changes would be carried into them — commit or stash them first")
@@ -240,7 +240,7 @@ func runOn(ctx context.Context, sc *stcontext.StaccatoContext, b *BranchResult, 
 	// What the command changed in tracked files would be carried into the
 	// next branch and into the starting checkout. It is stashed rather than
 	// discarded.
-	changed, err := trackedChanges(sc)
+	changed, err := sc.Git.TrackedChanges()
 	if err != nil {
 		return err
 	}
@@ -258,16 +258,6 @@ func (b *BranchResult) addNote(note string) {
 		b.Note += "; "
 	}
 	b.Note += note
-}
-
-// trackedChanges returns the porcelain status of tracked files, empty when
-// there are no staged or unstaged changes. Untracked files are ignored.
-func trackedChanges(sc *stcontext.StaccatoContext) (string, error) {
-	out, err := sc.Git.Output(nil, "", "status", "--porcelain", "--untracked-files=no")
-	if err != nil {
-		return "", fmt.Errorf("check working tree: %w", err)
-	}
-	return strings.TrimRight(out, "\n"), nil
 }
 
 // gitMessage reduces a git.Runner error to what git itself printed, on one

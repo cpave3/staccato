@@ -3,6 +3,7 @@ package stackmeta
 import (
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/cpave3/staccato/pkg/graph"
 )
@@ -71,7 +72,7 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 		}
 	}
 	onFile := file != nil
-	for _, name := range sortedKeys(r.local) {
+	for _, name := range slices.Sorted(maps.Keys(r.local)) {
 		if _, in := g.Branches[name]; in || !onFile || !synced[name].Stacked || synced[name].Pending != "" {
 			continue
 		}
@@ -96,11 +97,11 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 	}
 	var stacked []string
 	if onFile {
-		stacked = sortedKeys(g.Branches)
+		stacked = slices.Sorted(maps.Keys(g.Branches))
 	}
 
 	// The graph of an earlier st, or of an import, has no metadata yet.
-	for _, name := range sortedKeys(g.Branches) {
+	for _, name := range slices.Sorted(maps.Keys(g.Branches)) {
 		if r.local[name] != "" || r.branchless(name) {
 			continue
 		}
@@ -118,7 +119,7 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 
 	// The graph and the metadata are saved together, so a parent they disagree
 	// on was set by an earlier st, or by one that could not write the metadata.
-	for _, name := range sortedKeys(g.Branches) {
+	for _, name := range slices.Sorted(maps.Keys(g.Branches)) {
 		b := g.Branches[name]
 		e, ok := entries[r.local[name]]
 		if !ok || e.Parent == b.Parent {
@@ -149,7 +150,7 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 
 	todo := map[string]pending{}
 	var gone []string
-	for _, name := range sortedKeys(names) {
+	for _, name := range slices.Sorted(maps.Keys(names)) {
 		local, fetched, base := r.local[name], r.fetched[name], synced[name].Meta
 		_, inGraph := g.Branches[name]
 		// want puts metadata in the graph if it can be read.
@@ -230,7 +231,7 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 	}
 
 	applied, moved := s.apply(g, todo)
-	for _, name := range sortedKeys(todo) {
+	for _, name := range slices.Sorted(maps.Keys(todo)) {
 		p := todo[name]
 		if b, ok := g.Branches[name]; p.fetched && r.heads[name] != "" && (!ok || b.Parent != p.entry.Parent) && leftStack(p.entry.Parent, g) {
 			report.Notices = append(report.Notices, fmt.Sprintf("'%s' was not moved onto '%s', where origin has it: '%s' is in no stack here", name, p.entry.Parent, p.entry.Parent))
@@ -273,7 +274,7 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 	for _, name := range applied {
 		fresh[name] = true
 	}
-	for _, name := range sortedKeys(g.Branches) {
+	for _, name := range slices.Sorted(maps.Keys(g.Branches)) {
 		if s.settle(g, name, r, entries, fresh[name]) {
 			report.Changed = true
 		}
@@ -319,7 +320,7 @@ func (s *Store) readEntries(r refs) (map[string]Entry, map[string]string, error)
 			oids[oid] = true
 		}
 	}
-	blobs, err := s.readBlobs(sortedKeys(oids))
+	blobs, err := s.readBlobs(slices.Sorted(maps.Keys(oids)))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -349,7 +350,7 @@ func (s *Store) apply(g *graph.Graph, todo map[string]pending) ([]string, map[st
 	done := map[string]bool{}
 	for progress := true; progress; {
 		progress = false
-		for _, name := range sortedKeys(todo) {
+		for _, name := range slices.Sorted(maps.Keys(todo)) {
 			if done[name] || name == g.Root {
 				continue
 			}

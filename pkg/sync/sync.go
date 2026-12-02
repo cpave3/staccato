@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/cpave3/staccato/pkg/backup"
@@ -289,7 +290,7 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 	}
 
 	// Merged and deleted on the remote, and not in this clone either.
-	orphans, err := sc.Meta().Orphans(trackedNames(g))
+	orphans, err := sc.Meta().Orphans(slices.Sorted(maps.Keys(g.Branches)))
 	if err != nil {
 		return result, fmt.Errorf("failed to look for branches deleted on origin: %w", err)
 	}
@@ -438,15 +439,6 @@ func countLocal(sc *stcontext.StaccatoContext) int {
 		}
 	}
 	return n
-}
-
-func trackedNames(g *graph.Graph) []string {
-	names := make([]string, 0, len(g.Branches))
-	for name := range g.Branches {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }
 
 // pushAll pushes the branches of lineage with their metadata, announcing each to

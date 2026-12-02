@@ -1,5 +1,10 @@
 package stackmeta
 
+import (
+	"maps"
+	"slices"
+)
+
 // Trunk picks the root of a clone that has no graph yet: current, unless the
 // stacks on origin stand on another branch and none on current.
 func (s *Store) Trunk(current string) (string, error) {
@@ -23,7 +28,7 @@ func (s *Store) Trunk(current string) (string, error) {
 		}
 	}
 	best := current
-	for _, trunk := range sortedKeys(count) {
+	for _, trunk := range slices.Sorted(maps.Keys(count)) {
 		if count[current] == 0 && count[trunk] > count[best] {
 			best = trunk
 		}

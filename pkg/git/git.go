@@ -574,6 +574,16 @@ func (r *Runner) HasUncommittedChanges() (bool, error) {
 	return strings.TrimSpace(output) != "", nil
 }
 
+// TrackedChanges returns git's short status of the changes to tracked files
+// in the working tree and index, or "" when there are none.
+func (r *Runner) TrackedChanges() (string, error) {
+	out, err := r.Output(nil, "", "status", "--porcelain", "--untracked-files=no")
+	if err != nil {
+		return "", fmt.Errorf("check working tree: %w", err)
+	}
+	return strings.TrimRight(out, "\n"), nil
+}
+
 // StashPush stashes uncommitted changes with a descriptive message
 func (r *Runner) StashPush(message string) error {
 	_, err := r.Run("stash", "push", "-m", message)
