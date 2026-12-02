@@ -129,6 +129,31 @@ func TestLoad_NewGraphFallback(t *testing.T) {
 	}
 }
 
+func TestLoad_CorruptLocalFileIsAnError(t *testing.T) {
+	repo, _ := setupRepo(t)
+	defer repo.Cleanup()
+
+	// A half-written file, or one with conflict markers, still holds the
+	// stacks: Load must refuse it rather than start a new graph that the next
+	// save writes over it.
+	graphPath := filepath.Join(repo.Dir, graph.DefaultGraphPath)
+	corrupt := []byte("<<<<<<< HEAD\n{\"root\": \"main\"\n")
+	if err := os.WriteFile(graphPath, corrupt, 0o644); err != nil {
+		t.Fatalf("write graph: %v", err)
+	}
+
+	if _, err := Load(repo.Dir); err == nil {
+		t.Fatal("Load succeeded on a corrupt graph.json, want an error")
+	}
+	got, err := os.ReadFile(graphPath)
+	if err != nil {
+		t.Fatalf("read graph: %v", err)
+	}
+	if string(got) != string(corrupt) {
+		t.Errorf("graph.json changed to %q, want it left as it was", got)
+	}
+}
+
 func TestLoad_NotGitRepo(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "st-nogit-*")
 	if err != nil {
