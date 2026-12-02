@@ -116,9 +116,9 @@ func (s *Store) readBlobs(oids []string) (map[string][]byte, error) {
 	return blobs, nil
 }
 
-// hash writes the document for b and returns its blob.
-func (s *Store) hash(b *graph.Branch, trunk string) (string, error) {
-	return s.git.RunWith(nil, string(encode(b, trunk)), "hash-object", "-w", "--stdin")
+// hash writes the document for b, a branch of g, and returns its blob.
+func (s *Store) hash(b *graph.Branch, g *graph.Graph) (string, error) {
+	return s.git.RunWith(nil, string(encode(newEntry(b, g))), "hash-object", "-w", "--stdin")
 }
 
 // updateRefs points each ref at its blob; "" deletes the ref. A ref that cannot
@@ -206,7 +206,7 @@ func (s *Store) resume(g *graph.Graph, r refs, synced map[string]agreed) (map[st
 				if !ok {
 					continue
 				}
-				if oid, err = s.hash(b, g.Root); err != nil {
+				if oid, err = s.hash(b, g); err != nil {
 					return nil, err
 				}
 			}
@@ -278,11 +278,11 @@ func (s *Store) Save(before, after *graph.Graph) (notices []string, err error) {
 			continue
 		}
 		if before != nil && r.local[name] != "" && before.Root == after.Root {
-			if was, ok := before.Branches[name]; ok && was.Parent == b.Parent && was.BaseSHA == b.BaseSHA {
+			if samePlace(before, after, name) {
 				continue
 			}
 		}
-		oid, err := s.hash(b, after.Root)
+		oid, err := s.hash(b, after)
 		if err != nil {
 			return nil, err
 		}
@@ -303,6 +303,52 @@ func (s *Store) Save(before, after *graph.Graph) (notices []string, err error) {
 		err = s.saveSynced(synced)
 	}
 	return notices, err
+}
+
+// Snapshot returns a function that puts the local metadata and its records back
+// as they are now, for a Save whose graph could not be stored.
+func (s *Store) Snapshot() (restore func() error, err error) {
+	if !s.enabled && !s.published() {
+		return func() error { return nil }, nil
+	}
+	was, err := s.readRefs()
+	if err != nil {
+		return nil, err
+	}
+	recorded := s.published()
+	synced, err := s.loadSynced()
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		is, err := s.readRefs()
+		if err != nil {
+			return err
+		}
+		changes := map[string]string{}
+		for name := range is.local {
+			changes[name] = "" // unless it was there
+		}
+		maps.Copy(changes, was.local)
+		if err := s.updateRefs(RefPrefix, changes); err != nil {
+			return err
+		}
+		if recorded {
+			return s.saveSynced(synced)
+		}
+		if err := os.Remove(s.syncedPath()); !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}, nil
+}
+
+// samePlace reports that a branch of after has nothing new to tell other clones.
+func samePlace(before, after *graph.Graph, name string) bool {
+	was, ok := before.Branches[name]
+	is := after.Branches[name]
+	return ok && was.Parent == is.Parent && was.BaseSHA == is.BaseSHA &&
+		slices.Equal(before.RenamedFrom(name), after.RenamedFrom(name))
 }
 
 // leftStack reports that parent, which a branch was stacked on, is not in g.

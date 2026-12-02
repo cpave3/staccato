@@ -41,6 +41,8 @@ const (
 	remote = "origin"
 	// maxBlob is far above any metadata document; a larger blob is not one.
 	maxBlob = 64 * 1024
+	// maxRenames is far above how often a branch is renamed.
+	maxRenames = 100
 )
 
 // Entry is the document in a metadata ref.
@@ -51,11 +53,19 @@ type Entry struct {
 	Base string `json:"base"`
 	// Trunk is the branch the whole stack stands on.
 	Trunk string `json:"trunk"`
+	// RenamedFrom are the names other clones may know the branch by.
+	RenamedFrom []string `json:"renamed_from,omitempty"`
 }
 
-func encode(b *graph.Branch, trunk string) []byte {
+// newEntry is the document for b, a branch of g.
+func newEntry(b *graph.Branch, g *graph.Graph) Entry {
+	earlier := g.RenamedFrom(b.Name)
+	return Entry{Format: Format, Parent: b.Parent, Base: b.BaseSHA, Trunk: g.Root, RenamedFrom: earlier[:min(len(earlier), maxRenames)]}
+}
+
+func encode(e Entry) []byte {
 	// A struct of strings and an int always marshals.
-	data, _ := json.Marshal(Entry{Format: Format, Parent: b.Parent, Base: b.BaseSHA, Trunk: trunk})
+	data, _ := json.Marshal(e)
 	return append(data, '\n')
 }
 
@@ -77,7 +87,10 @@ func decode(data []byte) (Entry, error) {
 	if !shaPattern.MatchString(e.Base) {
 		return Entry{}, fmt.Errorf("names the base %q, which is not a commit id", e.Base)
 	}
-	for _, name := range []string{e.Parent, e.Trunk} {
+	if len(e.RenamedFrom) > maxRenames {
+		return Entry{}, fmt.Errorf("has %d earlier names, more than %d", len(e.RenamedFrom), maxRenames)
+	}
+	for _, name := range append([]string{e.Parent, e.Trunk}, e.RenamedFrom...) {
 		if err := CheckBranchName(name); err != nil {
 			return Entry{}, err
 		}

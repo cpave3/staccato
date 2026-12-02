@@ -113,6 +113,24 @@ func TestImportTwiceIsUnchanged(t *testing.T) {
 	}
 }
 
+func TestImportOfAnEarlierNamePutsItInUseAgain(t *testing.T) {
+	_, mine, doc := workerStack(t)
+	sc := mine.context()
+	mine.git("branch", "aa", "main")
+	sc.Graph.AddBranch("aa", "main", mine.sha("main"), mine.sha("main"))
+	sc.Graph.RecordRename("a", "aa")
+	sc.Graph.RecordRename("z", "aa")
+	if err := sc.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	importInto(t, mine, doc, ImportOptions{})
+
+	if got := mine.graph().RenamedFrom("aa"); len(got) != 1 || got[0] != "z" {
+		t.Errorf("RenamedFrom(aa) = %v, want [z] alone", got)
+	}
+}
+
 func TestImportUpdatesAnEntryForABranchAlreadyAtTheHead(t *testing.T) {
 	_, mine, doc := workerStack(t)
 	mine.git("fetch", "-q", "origin")

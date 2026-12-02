@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
 	"sort"
@@ -323,6 +324,7 @@ func (p *ImportPlan) decide() error {
 		}
 	}
 
+	reuseNames(p.local, merged)
 	if cycle := findCycle(merged); len(cycle) > 0 {
 		return fmt.Errorf("the merged graph would have a cycle through %s; nothing was changed", strings.Join(cycle, ", "))
 	}
@@ -333,6 +335,16 @@ func (p *ImportPlan) decide() error {
 	}
 	p.merged, p.moves = merged, moves
 	return nil
+}
+
+// reuseNames makes the names of the branches that merged adds to local no
+// earlier names of others any more.
+func reuseNames(local, merged *graph.Graph) {
+	for name := range merged.Branches {
+		if _, was := local.Branches[name]; !was {
+			delete(merged.Renamed, name)
+		}
+	}
 }
 
 // compareWith is what to compare a diverged branch with: its
@@ -385,7 +397,7 @@ func copyBranch(b *graph.Branch) *graph.Branch {
 }
 
 func copyGraph(g *graph.Graph) *graph.Graph {
-	c := &graph.Graph{Version: g.Version, Root: g.Root, Branches: make(map[string]*graph.Branch, len(g.Branches))}
+	c := &graph.Graph{Version: g.Version, Root: g.Root, Branches: make(map[string]*graph.Branch, len(g.Branches)), Renamed: maps.Clone(g.Renamed)}
 	for name, b := range g.Branches {
 		c.Branches[name] = copyBranch(b)
 	}
@@ -444,6 +456,7 @@ func Apply(sc *stcontext.StaccatoContext, p *ImportPlan) error {
 	}
 	sc.Graph.Root = p.merged.Root
 	sc.Graph.Branches = p.merged.Branches
+	sc.Graph.Renamed = p.merged.Renamed
 	return sc.Save()
 }
 

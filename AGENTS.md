@@ -18,6 +18,7 @@ st/
 │   ├── switch.go          # switchTUI model + switch command
 │   ├── new.go, append.go, insert.go, restack.go, continue.go
 │   ├── backup.go, restore.go, log.go, status.go, pr.go
+│   ├── rename.go          # rename command (checks, git branch -m, graph, backups)
 │   ├── split.go           # split describe/apply (thin wrapper over pkg/split)
 │   ├── gh_sync.go         # gh-sync command (thin wrapper over pkg/ghstack)
 │   ├── exec.go            # exec command (thin wrapper over pkg/stackexec)
@@ -61,6 +62,7 @@ st/
   - **Shared**: Blob stored at `refs/staccato/graph` git ref (opt-in via `st graph share`)
 - Constants: `DefaultGraphPath`, `SharedGraphRef`
 - `GetChildren(parent)` returns `[]*Branch`
+- `RenameBranch(old, new)` keeps parent, base, head and children; `RecordRename`, `RenamedFrom`, `SetRenamedFrom` keep the earlier names (see pkg/stackmeta)
 - `ValidateNoCycle()` prevents circular dependencies
 
 #### pkg/git
@@ -130,7 +132,7 @@ st/
 
 #### pkg/stackmeta
 - **Off unless `staccato.publish` is true** (`st graph publish`): a `Store` of a clone that never had it reads and writes nothing, and `EnsureLocal` creates nothing. Once it was on (`synced.json` exists), `Save` keeps the local metadata in line while it is off, and nothing else does anything: that is how edits made meanwhile are known for edits later. Guard any new exported method with `s.enabled`; `TestStacksStayInTheirCloneByDefault` checks that such a clone is left untouched
-- One ref per stacked branch, `refs/staccato/meta/<branch>`, holding `{format, parent, base, trunk}`. Three records are compared: local ref, fetched ref (`refs/staccato-remote/origin/<branch>`) and last agreed (`.git/stack/synced.json`). Fetched refs are kept apart from local ones because `git fetch --prune` may overwrite or delete them at any time
+- One ref per stacked branch, `refs/staccato/meta/<branch>`, holding `{format, parent, base, trunk}` and, for a renamed branch, `renamed_from`. Three records are compared: local ref, fetched ref (`refs/staccato-remote/origin/<branch>`) and last agreed (`.git/stack/synced.json`). Fetched refs are kept apart from local ones because `git fetch --prune` may overwrite or delete them at any time
 - `context.Load` calls `Reconcile`, which works on refs and the graph and never touches a branch; `StaccatoContext.Save` diffs the graph against the stored one and rewrites the metadata only of branches that changed. **Removing a branch from the graph and saving removes its metadata from origin** at the next sync; a clone that has the branch keeps its entry without publishing it again (`behindOrigin`), unless the branch is gone from origin too and is here what it last was there (`Retired`)
 - Existing graphs must keep working: metadata that cannot be written is a notice, never a command's error, and an entry whose branch is gone gets none (`branchless`)
 - The graph's `BaseSHA` has to be in the local branch; the metadata's `base` belongs to the published commits. `settle` keeps the former usable until the branch catches up
@@ -138,6 +140,8 @@ st/
 - `TakePublished` decides whether origin's commits or the local ones are newer, from the last agreed head and the reflogs; a branch changed on both sides is blocked, and sync holds back its descendants too (`heldBack`)
 - Push only branches that went through `TakePublished` in the same run, and metadata only when a clone that has nothing but origin could place it (`unplaced`)
 - An earlier st changes `graph.json` alone: a branch that was in the file (`agreed.Stacked`) and is missing from a readable one was taken out by it
+- **Renames.** `Graph.Renamed` (earlier name → current one) holds the names other clones may still use; it is kept on the graph because `graph.Branch` is compared with `==`. `st rename` records one only if origin has the old name's metadata, and the document carries them as `renamed_from`. `Reconcile` copies them from the local metadata to the graph, and `followRenames` in `pkg/sync` renames the branch here (`Renames`, `StaccatoContext.ReplaceRenamed`, `MoveAgreed`) before the lineage is worked out. A name that comes into use again (`AddBranch`) is no longer an earlier one. Only a branch that origin once had counts as the renamed one
+- `StaccatoContext.Save` writes the metadata before the graph, and puts it back (`Snapshot`) if the graph cannot be stored: metadata without its graph entry would come back as another clone's branch
 - `Orphans` asks `ls-remote`, because a single-branch clone has no tracking refs for other branches
 - `Setup` adds the fetch refspec, and `FetchOnce` runs right after, once per clone that publishes, non-interactively (no terminal, no askpass, 20s timeout). It is the only network access outside a command that says it uses the network
 
@@ -147,7 +151,7 @@ st/
 - E2E tests of `st update` must run a copy of a stamped build in a temp dir, never the shared test binary, which it would replace
 
 #### pkg/hooks
-- `Event` type with constants: `PostPRCreate`, `PostPRView`, `PostBranchCreate`, `PostBranchDelete`, `PostRestack`, `PostRestackConflict`, `PostSync`, `PostAttach`, `PreSync`, `PreRestack`
+- `Event` type with constants: `PostPRCreate`, `PostPRView`, `PostBranchCreate`, `PostBranchDelete`, `PostBranchRename`, `PostRestack`, `PostRestackConflict`, `PostSync`, `PostAttach`, `PreSync`, `PreRestack`
 - `Context` struct: `Event`, `RepoPath`, `Branch`, `Data map[string]any` — marshalled as JSON to hook stdin
 - `Runner` struct: Created with `NewRunner(repoPath)`, discovers hooks from two directories:
   - Global: `~/.config/staccato/hooks/<event>/`
@@ -184,6 +188,7 @@ Both `attachTUI` and `switchTUI` in `cmd/st/`:
 | `insert <branch>` | Insert before current, reparent+restack downstream, checkout new | — |
 | `restack` | Rebase lineage onto parents | `--to-current` |
 | `continue` | Resume restack after conflict | — |
+| `rename [branch] <new-name>` | Rename a branch, keeping parent, children and base; no network | — |
 | `attach [branch]` | Adopt branch into stack (TUI or auto) | `--auto`, `--parent` |
 | `restore [branch]` | Restore from automatic backup | `--all` |
 | `sync` | Fetch, drop merged, restack, push; refused pushes exit 1 | `--dry-run`, `--down`, `--json` |

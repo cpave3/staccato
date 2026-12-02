@@ -68,6 +68,7 @@ func (s *Store) Reconcile(g *graph.Graph) (*Report, error) {
 	if err := c.removeGone(); err != nil {
 		return nil, err
 	}
+	readRenames(g, r, c.entries, c.report)
 	c.settleAll(applied)
 	c.updateAgreed(stacked)
 
@@ -186,7 +187,7 @@ func (c *reconciliation) addMissing() error {
 		if c.r.local[name] != "" || c.r.branchless(name) {
 			continue
 		}
-		oid, err := c.s.hash(c.g.Branches[name], c.g.Root)
+		oid, err := c.s.hash(c.g.Branches[name], c.g)
 		if err != nil {
 			return err
 		}
@@ -205,7 +206,7 @@ func (c *reconciliation) takeGraphParents() error {
 		if !ok || e.Parent == b.Parent {
 			continue
 		}
-		oid, err := c.s.hash(b, c.g.Root)
+		oid, err := c.s.hash(b, c.g)
 		if err != nil {
 			return err
 		}
@@ -214,7 +215,7 @@ func (c *reconciliation) takeGraphParents() error {
 			c.setMeta(name, oid)
 		}
 		c.setLocal(name, oid)
-		c.entries[oid] = Entry{Format: Format, Parent: b.Parent, Base: b.BaseSHA, Trunk: c.g.Root}
+		c.entries[oid] = newEntry(b, c.g)
 	}
 	return nil
 }
@@ -367,7 +368,7 @@ func (c *reconciliation) removeGone() error {
 			c.g.ReparentChildren(name, b.Parent)
 			c.g.RemoveBranch(name)
 			for _, child := range children {
-				oid, err := c.s.hash(child, c.g.Root)
+				oid, err := c.s.hash(child, c.g)
 				if err != nil {
 					return err
 				}

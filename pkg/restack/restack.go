@@ -80,6 +80,27 @@ func ClearRestackState(gitRunner *git.Runner) {
 	os.Remove(restackStatePath(gitRunner))
 }
 
+// StoppedRestack returns the worktree in which a restack that includes branch
+// is stopped on a conflict, or "". Each worktree has its own.
+func StoppedRestack(gitRunner *git.Runner, branch string) (string, error) {
+	worktrees, err := gitRunner.Worktrees()
+	if err != nil {
+		return "", err
+	}
+	for _, path := range worktrees {
+		worktree := git.NewRunner(path)
+		// The state outlives a rebase that was aborted with git. A worktree
+		// whose directory is gone has no rebase to continue.
+		if rebasing, err := worktree.IsRebaseInProgress(); err != nil || !rebasing {
+			continue
+		}
+		if state, err := LoadRestackState(worktree); err == nil && contains(state.Lineage, branch) {
+			return path, nil
+		}
+	}
+	return "", nil
+}
+
 // Engine handles the restack logic
 type Engine struct {
 	git    *git.Runner

@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -153,6 +154,27 @@ func (m *Manager) ListBackups(branchName string) ([]string, error) {
 	})
 
 	return backups, nil
+}
+
+// RenameBackups gives the automatic backups of a branch that was renamed to
+// the new name. Manual snapshots keep the name the branch had when they were
+// taken. A backup that cannot be moved does not keep the others from it.
+func (m *Manager) RenameBackups(oldName, newName string) error {
+	all, err := m.ListAllBackups()
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, b := range all {
+		if b.Kind != BackupAuto || b.SourceBranch != oldName {
+			continue
+		}
+		to := fmt.Sprintf("%s/%s/%s/%d", BackupPrefix, AutoSubpath, newName, b.Timestamp.UnixNano())
+		if err := m.git.RenameBranch(b.BranchRef, to); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
 }
 
 // DeleteBackup removes a specific backup

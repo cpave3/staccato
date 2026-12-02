@@ -352,8 +352,8 @@ st sync
 The branches of the stack you are on are created from origin when a command
 needs them. A branch another clone rewrote is moved to the new commits by
 ` + "`st sync`" + ` and ` + "`st restack`" + `, unless it has work of yours: then ` + "`st sync`" + ` says
-so and does not push it. ` + "`st move`" + ` reaches the other clones too, at the next
-` + "`st sync`" + `. A branch detached elsewhere stays in the stack of a clone that has it,
+so and does not push it. ` + "`st move`" + ` and ` + "`st rename`" + ` reach the other clones
+too, at their next ` + "`st sync`" + `. A branch detached elsewhere stays in the stack of a clone that has it,
 which is told.
 
 For a stack pushed without its metadata, such as one made before st did this,
@@ -362,6 +362,7 @@ For a stack pushed without its metadata, such as one made before st did this,
 ## More
 
 - Adopt a branch made outside st: ` + "`st attach <branch> --parent <parent>`" + `.
+- Rename a branch, keeping its place in the stack: ` + "`st rename --help`" + `.
 - Find out which branches of a stack build: ` + "`st exec --help`" + `.
 - Split a branch that is too large to review: ` + "`st split --help`" + `.
 - Get the pull request link of every branch: ` + "`st pr list`" + `.

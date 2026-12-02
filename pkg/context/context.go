@@ -220,6 +220,39 @@ func (sc *StaccatoContext) TakePublished(names []string) (updated []string, bloc
 	return updated, blocked, err
 }
 
+// ReplaceRenamed takes a branch that another clone renamed out of the graph in
+// favour of the one it was renamed to, which the metadata put there. If the git
+// branch was renamed here too, the new one's base is made to fit its commits,
+// which may not be the published ones.
+func (sc *StaccatoContext) ReplaceRenamed(from, to string) error {
+	g := sc.Graph
+	was, ok := g.GetBranch(from)
+	now, there := g.GetBranch(to)
+	if !ok || !there {
+		return fmt.Errorf("'%s' cannot take the place of '%s', as both have to be in the stack", to, from)
+	}
+	if !sc.Git.LocalBranchExists(from) {
+		if tip, err := sc.Git.GetCommitSHA("refs/heads/" + to); err == nil {
+			now.HeadSHA = tip
+		}
+		changedThere, err := sc.Meta().MoveAgreed(from, to)
+		if err != nil {
+			return err
+		}
+		now.BaseSHA = was.BaseSHA
+		if changedThere {
+			// The metadata's base goes with the published commits. One that
+			// fits the commits here is no edit for other clones.
+			if err := sc.write(); err != nil {
+				return err
+			}
+		}
+	}
+	g.ReparentChildren(from, to)
+	g.RemoveBranch(from)
+	return sc.Save()
+}
+
 func (sc *StaccatoContext) localPath() string {
 	return filepath.Join(sc.gitDir, "stack", "graph.json")
 }
@@ -270,12 +303,21 @@ func (sc *StaccatoContext) Save() error {
 		// The shared ref may be gone (a fetch can prune it); it is rewritten.
 		before = nil
 	}
+	restore, err := sc.Meta().Snapshot()
+	if err != nil {
+		return err
+	}
 	notices, err := sc.Meta().Save(before, sc.Graph)
 	if err != nil {
 		return err
 	}
 	sc.Notices = append(sc.Notices, notices...)
-	return sc.write()
+	if err := sc.write(); err != nil {
+		// Metadata of a graph that was not stored would be taken for another
+		// clone's by the next command.
+		return errors.Join(err, restore())
+	}
+	return nil
 }
 
 // write persists the graph alone.

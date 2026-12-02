@@ -36,6 +36,9 @@ type Graph struct {
 	Version  int                `json:"version"`
 	Root     string             `json:"root"`
 	Branches map[string]*Branch `json:"branches"`
+	// Renamed is the branch that each earlier name is called now, for other
+	// clones that may still use the earlier name.
+	Renamed map[string]string `json:"renamed,omitempty"`
 }
 
 // NewGraph creates a new stack graph with the given root branch
@@ -49,6 +52,7 @@ func NewGraph(root string) *Graph {
 
 // AddBranch adds a new branch to the graph
 func (g *Graph) AddBranch(name, parent, baseSHA, headSHA string) {
+	delete(g.Renamed, name) // the name is in use again
 	g.Branches[name] = &Branch{
 		Name:    name,
 		Parent:  parent,
@@ -74,6 +78,65 @@ func (g *Graph) UpdateBranch(name, baseSHA, headSHA string) {
 // RemoveBranch removes a branch from the graph
 func (g *Graph) RemoveBranch(name string) {
 	delete(g.Branches, name)
+	g.SetRenamedFrom(name, nil)
+}
+
+// RenameBranch gives a branch another name. Its parent, base and head stay as
+// they are, and its children follow.
+func (g *Graph) RenameBranch(oldName, newName string) error {
+	branch, exists := g.Branches[oldName]
+	if !exists {
+		return fmt.Errorf("branch %s not found in graph", oldName)
+	}
+	if _, taken := g.Branches[newName]; taken || newName == g.Root {
+		return fmt.Errorf("the graph already has a branch %s", newName)
+	}
+	renamed := *branch
+	renamed.Name = newName
+	delete(g.Branches, oldName)
+	g.Branches[newName] = &renamed
+	g.ReparentChildren(oldName, newName)
+	earlier := g.RenamedFrom(oldName)
+	delete(g.Renamed, newName) // the name is in use again
+	g.SetRenamedFrom(oldName, nil)
+	g.SetRenamedFrom(newName, earlier)
+	return nil
+}
+
+// RecordRename remembers that newName was called oldName, and whatever oldName
+// was called before.
+func (g *Graph) RecordRename(oldName, newName string) {
+	earlier := append(g.RenamedFrom(newName), g.RenamedFrom(oldName)...)
+	g.SetRenamedFrom(oldName, nil)
+	g.SetRenamedFrom(newName, append(earlier, oldName))
+}
+
+// RenamedFrom returns the earlier names of a branch, sorted.
+func (g *Graph) RenamedFrom(name string) []string {
+	var earlier []string
+	for old, current := range g.Renamed {
+		if current == name {
+			earlier = append(earlier, old)
+		}
+	}
+	slices.Sort(earlier)
+	return earlier
+}
+
+// SetRenamedFrom replaces the earlier names of a branch.
+func (g *Graph) SetRenamedFrom(name string, earlier []string) {
+	for _, old := range g.RenamedFrom(name) {
+		delete(g.Renamed, old)
+	}
+	for _, old := range earlier {
+		if old == name {
+			continue
+		}
+		if g.Renamed == nil {
+			g.Renamed = make(map[string]string)
+		}
+		g.Renamed[old] = name
+	}
 }
 
 // GetChildren returns all branches that have the given branch as their parent
