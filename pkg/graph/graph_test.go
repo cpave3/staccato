@@ -280,3 +280,20 @@ func TestRecordRename(t *testing.T) {
 		})
 	}
 }
+
+func TestGraph_ChildNamesAreSorted(t *testing.T) {
+	g := NewGraph("main")
+	for _, name := range []string{"zeta", "alpha", "mid"} {
+		g.AddBranch(name, "main", "abc123", "def456")
+	}
+	g.AddBranch("grandchild", "alpha", "def456", "ghi789")
+
+	got := g.ChildNames("main")
+	want := []string{"alpha", "mid", "zeta"}
+	if !slices.Equal(got, want) {
+		t.Errorf("ChildNames(main) = %v, want %v", got, want)
+	}
+	if got := g.ChildNames("zeta"); len(got) != 0 {
+		t.Errorf("ChildNames(zeta) = %v, want none", got)
+	}
+}

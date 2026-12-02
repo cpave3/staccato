@@ -133,7 +133,6 @@ func (a *Attacher) AutoAttach(g *graph.Graph, branch string, autoSelect bool) er
 		return nil
 	}
 
-	// Suggest parents
 	candidates, err := a.SuggestParents(g, branch)
 	if err != nil {
 		return err

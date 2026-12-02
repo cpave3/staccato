@@ -24,7 +24,6 @@ func TestSyncChildSurvivesSecondSync(t *testing.T) {
 	repo.CreateFile("m2.txt", "m2 content")
 	repo.AddAndCommit("m2 commit")
 
-	// Push m1 to origin
 	repo.RunGit("push", "origin", "m1")
 
 	// Simulate regular merge of m1 into root on GitHub:

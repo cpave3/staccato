@@ -15,31 +15,14 @@ a stack this checks out the trunk.`,
 		Example: `st down`,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			g, gitRunner, printer, _, err := getContext()
+			g, gitRunner, printer, current, err := currentStackBranch()
 			if err != nil {
 				return err
 			}
-
-			currentBranch, err := gitRunner.GetCurrentBranch()
-			if err != nil {
-				return fmt.Errorf("failed to get current branch: %w", err)
-			}
-
-			// At root — nowhere to go
-			if currentBranch == g.Root {
+			if current == g.Root {
 				return fmt.Errorf("already at the bottom of the stack")
 			}
-
-			b, exists := g.GetBranch(currentBranch)
-			if !exists {
-				return fmt.Errorf("branch '%s' is not in the stack", currentBranch)
-			}
-
-			if err := gitRunner.CheckoutBranch(b.Parent); err != nil {
-				return fmt.Errorf("failed to checkout: %w", err)
-			}
-			printer.Success("Checked out '%s'", b.Parent)
-			return nil
+			return checkOut(gitRunner, printer, g.Branches[current].Parent)
 		},
 	}
 }

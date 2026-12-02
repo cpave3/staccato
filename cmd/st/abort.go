@@ -57,7 +57,6 @@ the backups made when it started, so that the stack is as it was before.`,
 				}
 			}
 
-			// Clear restack state
 			restack.ClearRestackState(gitRunner)
 
 			// Save graph

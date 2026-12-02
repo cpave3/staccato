@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 )
 
 const (
@@ -119,7 +119,7 @@ func (g *Graph) RenamedFrom(name string) []string {
 			earlier = append(earlier, old)
 		}
 	}
-	sort.Strings(earlier)
+	slices.Sort(earlier)
 	return earlier
 }
 
@@ -148,6 +148,17 @@ func (g *Graph) GetChildren(parentName string) []*Branch {
 		}
 	}
 	return children
+}
+
+// ChildNames returns the names of parentName's children in name order.
+// GetChildren iterates a map, so its order changes from run to run.
+func (g *Graph) ChildNames(parentName string) []string {
+	var names []string
+	for _, child := range g.GetChildren(parentName) {
+		names = append(names, child.Name)
+	}
+	slices.Sort(names)
+	return names
 }
 
 // ReparentChildren sets the parent of all children of branchName to newParent

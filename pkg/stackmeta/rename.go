@@ -2,6 +2,7 @@ package stackmeta
 
 import (
 	"maps"
+	"slices"
 
 	"github.com/cpave3/staccato/pkg/graph"
 )
@@ -31,7 +32,7 @@ func (s *Store) Renames(g *graph.Graph) ([]Rename, error) {
 		return nil, err
 	}
 	var renames []Rename
-	for _, from := range sortedKeys(g.Branches) {
+	for _, from := range slices.Sorted(maps.Keys(g.Branches)) {
 		if to := g.Renamed[from]; renamedElsewhere(g, from, to, r, synced[from]) {
 			renames = append(renames, Rename{From: from, To: to, ToLocal: r.heads[to] != "", Edited: r.heads[from] != synced[from].Head})
 		}
@@ -76,7 +77,7 @@ func (s *Store) MoveAgreed(from, to string) (changedThere bool, err error) {
 // the graph file.
 func readRenames(g *graph.Graph, r refs, entries map[string]Entry, report *Report) {
 	before := maps.Clone(g.Renamed)
-	for _, name := range sortedKeys(g.Branches) {
+	for _, name := range slices.Sorted(maps.Keys(g.Branches)) {
 		if e, ok := entries[r.local[name]]; ok {
 			g.SetRenamedFrom(name, e.RenamedFrom)
 		}

@@ -311,7 +311,7 @@ func moveBranches(sc *stcontext.StaccatoContext, t *target, built []builtSlice, 
 		return fmt.Errorf("nothing was changed: the branches could not be moved together (if one of them moved meanwhile, run 'st split describe' again): %w", err)
 	}
 
-	children := childNames(sc.Graph, t.name)
+	children := sc.Graph.ChildNames(t.name)
 	sc.Graph.RemoveBranch(t.name)
 	parent, base := t.parent, t.base
 	for _, s := range built {

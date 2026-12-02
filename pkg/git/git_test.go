@@ -358,7 +358,6 @@ func TestGitRunner_StashPop(t *testing.T) {
 		t.Fatal("expected clean after stash push")
 	}
 
-	// Pop the stash
 	err := git.StashPop()
 	if err != nil {
 		t.Fatalf("StashPop: %v", err)

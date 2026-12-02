@@ -50,7 +50,6 @@ resolve it and run 'st continue'.`,
 
 			oldParent := currentBranchInfo.Parent
 
-			// Create backup manager
 			backupMgr := backup.NewManager(git, repoPath)
 
 			// Create backups of all affected branches
@@ -93,19 +92,13 @@ resolve it and run 'st continue'.`,
 
 			printer.BranchInserted(branchName, currentBranch)
 
-			// Now restack downstream branches
 			printer.Println("Restacking downstream branches...")
 
 			engine := restack.NewEngine(git, backupMgr)
 			result, err := engine.Restack(g, branchName)
 			if err != nil {
-				if result.Conflicts {
-					// Save restack state so st continue knows which branches to continue
-					restack.SaveRestackState(git, &restack.RestackState{
-						Lineage: affectedBranches,
-					})
-					printer.ConflictDetected(result.ConflictsAt)
-					return fmt.Errorf("conflict during restack at '%s' — resolve the conflicts and run 'st continue'", result.ConflictsAt)
+				if err := stopOnConflict(git, printer, result, affectedBranches); err != nil {
+					return err
 				}
 
 				// Restore backups on error
@@ -114,7 +107,6 @@ resolve it and run 'st continue'.`,
 				return err
 			}
 
-			// Cleanup backups
 			backupMgr.CleanupStackBackups(affectedBranches)
 
 			printer.RestackComplete(len(result.Completed))

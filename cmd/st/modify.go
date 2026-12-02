@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/cpave3/staccato/pkg/backup"
+	"github.com/cpave3/staccato/pkg/git"
 	"github.com/cpave3/staccato/pkg/restack"
 	"github.com/spf13/cobra"
 )
@@ -30,100 +30,39 @@ st modify --all --message "feat: add order API"
 st modify --message "feat: add order API"`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			g, gitRunner, printer, repoPath, err := getContext()
+			g, gitRunner, printer, current, err := currentStackBranch()
 			if err != nil {
 				return err
 			}
-
-			currentBranch, err := gitRunner.GetCurrentBranch()
-			if err != nil {
-				return fmt.Errorf("failed to get current branch: %w", err)
-			}
-
-			// Must be in the stack (not root alone)
-			if currentBranch == g.Root {
+			if current == g.Root {
 				return fmt.Errorf("cannot modify root branch")
 			}
-			if _, exists := g.GetBranch(currentBranch); !exists {
-				return fmt.Errorf("branch '%s' is not in the stack", currentBranch)
+			if err := amend(gitRunner, all, message); err != nil {
+				return err
 			}
 
-			// Stage all if --all
-			if all {
-				if _, err := gitRunner.Run("add", "-A"); err != nil {
-					return fmt.Errorf("failed to stage changes: %w", err)
-				}
-			}
+			newHead, _ := gitRunner.GetCommitSHA(current)
+			b := g.Branches[current]
+			g.UpdateBranch(current, b.BaseSHA, newHead)
 
-			// Check if there's anything to amend
-			if message == "" {
-				hasChanges, err := gitRunner.HasUncommittedChanges()
-				if err != nil {
-					return fmt.Errorf("failed to check changes: %w", err)
-				}
-				// Check staged specifically
-				staged, _ := gitRunner.Diff(true, nil)
-				if !hasChanges && staged == "" {
-					return fmt.Errorf("nothing to modify — stage changes or use --all or --message")
-				}
-			}
-
-			// Amend
-			amendArgs := []string{"commit", "--amend", "--no-edit"}
-			if message != "" {
-				amendArgs = []string{"commit", "--amend", "-m", message}
-			}
-			if _, err := gitRunner.Run(amendArgs...); err != nil {
-				return fmt.Errorf("failed to amend commit: %w", err)
-			}
-
-			// Update current branch SHA in graph
-			newHead, _ := gitRunner.GetCommitSHA(currentBranch)
-			b, _ := g.GetBranch(currentBranch)
-			g.UpdateBranch(currentBranch, b.BaseSHA, newHead)
-
-			// Restack downstream if any
-			downstream := restack.GetDownstreamBranches(g, currentBranch)
-			if len(downstream) > 0 {
-				allBranches := append([]string{currentBranch}, downstream...)
-				if err := ensureLocal(g, gitRunner, printer, append([]string{b.Parent}, allBranches...)); err != nil {
-					return err
-				}
-				backupMgr := backup.NewManager(gitRunner, repoPath)
-				engine := restack.NewEngine(gitRunner, backupMgr)
-				result, restackErr := engine.RestackLineage(g, currentBranch, allBranches)
-
-				if err := saveContext(g, repoPath, gitRunner); err != nil {
+			downstream := restack.GetDownstreamBranches(g, current)
+			if len(downstream) == 0 {
+				if err := saveContext(g, gitRunner.RepoPath(), gitRunner); err != nil {
 					return fmt.Errorf("failed to save graph: %w", err)
 				}
-
-				if restackErr != nil {
-					if result != nil && result.Conflicts {
-						// Save restack state so `st continue` knows which branches to continue
-						restack.SaveRestackState(gitRunner, &restack.RestackState{
-							Lineage: allBranches,
-						})
-						printer.ConflictDetected(result.ConflictsAt)
-						return fmt.Errorf("conflict during restack at '%s' — resolve the conflicts and run 'st continue'", result.ConflictsAt)
-					}
-					return fmt.Errorf("restack failed: %w", restackErr)
-				}
-
-				// Clean up backups on success
-				if result != nil && len(result.Backups) > 0 {
-					backupMgr.CleanupStackBackups(allBranches)
-				}
-
-				// Checkout back to the modified branch
-				gitRunner.CheckoutBranch(currentBranch)
-				printer.Success("Modified '%s' and restacked %d downstream branches", currentBranch, len(result.Completed))
-			} else {
-				if err := saveContext(g, repoPath, gitRunner); err != nil {
-					return fmt.Errorf("failed to save graph: %w", err)
-				}
-				printer.Success("Modified '%s'", currentBranch)
+				printer.Success("Modified '%s'", current)
+				return nil
 			}
 
+			branches := append([]string{current}, downstream...)
+			if err := ensureLocal(g, gitRunner, printer, append([]string{b.Parent}, branches...)); err != nil {
+				return err
+			}
+			restacked, err := restackAndReturn(g, gitRunner, printer, branches)
+			if err != nil {
+				return err
+			}
+			printer.Success("Modified '%s' and restacked %d downstream branches", current, restacked)
 			return nil
 		},
 	}
@@ -132,4 +71,31 @@ st modify --message "feat: add order API"`,
 	cmd.Flags().StringVarP(&message, "message", "m", "", "Replace the commit message with `text`")
 
 	return cmd
+}
+
+// amend amends the last commit: with every change in the working tree staged
+// first when all is set, and with message as its message when it is given.
+// Without a message there has to be something to fold in.
+func amend(gitRunner *git.Runner, all bool, message string) error {
+	if all {
+		if _, err := gitRunner.Run("add", "-A"); err != nil {
+			return fmt.Errorf("failed to stage changes: %w", err)
+		}
+	}
+	args := []string{"commit", "--amend", "-m", message}
+	if message == "" {
+		hasChanges, err := gitRunner.HasUncommittedChanges()
+		if err != nil {
+			return fmt.Errorf("failed to check changes: %w", err)
+		}
+		staged, _ := gitRunner.Diff(true, nil)
+		if !hasChanges && staged == "" {
+			return fmt.Errorf("nothing to modify — stage changes or use --all or --message")
+		}
+		args = []string{"commit", "--amend", "--no-edit"}
+	}
+	if _, err := gitRunner.Run(args...); err != nil {
+		return fmt.Errorf("failed to amend commit: %w", err)
+	}
+	return nil
 }

@@ -222,7 +222,7 @@ func prLineage(g *graph.Graph, branch string) []string {
 	}
 	var descend func(parent string)
 	descend = func(parent string) {
-		for _, child := range childNames(g, parent) {
+		for _, child := range g.ChildNames(parent) {
 			branches = append(branches, child)
 			descend(child)
 		}

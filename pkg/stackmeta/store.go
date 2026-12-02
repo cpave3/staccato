@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -127,7 +126,7 @@ func (s *Store) hash(b *graph.Branch, g *graph.Graph) (string, error) {
 func (s *Store) updateRefs(prefix string, changes map[string]string) error {
 	failed := s.tryRefs(prefix, changes)
 	var failures []error
-	for _, name := range sortedKeys(failed) {
+	for _, name := range slices.Sorted(maps.Keys(failed)) {
 		failures = append(failures, errors.New(failed[name]))
 	}
 	return errors.Join(failures...)
@@ -139,7 +138,7 @@ func (s *Store) tryRefs(prefix string, changes map[string]string) map[string]str
 	failed := map[string]string{}
 	var deletes, updates []string
 	line := map[string]string{}
-	for _, name := range sortedKeys(changes) {
+	for _, name := range slices.Sorted(maps.Keys(changes)) {
 		if oid := changes[name]; oid == "" {
 			deletes = append(deletes, name)
 			line[name] = fmt.Sprintf("delete %s%s\n", prefix, name)
@@ -175,7 +174,7 @@ func (s *Store) tryRefs(prefix string, changes map[string]string) map[string]str
 func (s *Store) writeLocal(changes map[string]string, synced map[string]agreed) []string {
 	failed := s.tryRefs(RefPrefix, changes)
 	var notices []string
-	for _, name := range sortedKeys(changes) {
+	for _, name := range slices.Sorted(maps.Keys(changes)) {
 		a := synced[name]
 		a.Pending = ""
 		if why, ok := failed[name]; ok {
@@ -434,13 +433,4 @@ func (s *Store) saveSynced(synced map[string]agreed) error {
 		return fmt.Errorf("failed to write %s: %w", s.syncedPath(), writeErr)
 	}
 	return nil
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }

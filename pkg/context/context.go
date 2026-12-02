@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 
 	"github.com/cpave3/staccato/pkg/git"
@@ -260,8 +261,17 @@ func (sc *StaccatoContext) localPath() string {
 func (sc *StaccatoContext) stored() (*graph.Graph, error) {
 	if sc.sharedRef == "" {
 		g, err := graph.LoadGraph(sc.localPath())
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
+		}
+		// A clone that publishes rebuilds an unreadable file (empty or half
+		// written) from its metadata refs. Elsewhere the file is the only copy
+		// of the stacks, and a new graph saved over it would lose them.
+		if err != nil && stackmeta.Enabled(sc.Git) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("local graph %s cannot be read: %w", sc.localPath(), err)
 		}
 		return g, nil
 	}

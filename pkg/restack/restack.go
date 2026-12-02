@@ -53,6 +53,15 @@ func SaveRestackState(gitRunner *git.Runner, state *RestackState) error {
 	return os.WriteFile(statePath, data, 0644)
 }
 
+// StopAtConflict records lineage for 'st continue' and returns the error that
+// tells the user to resolve the conflict at branch.
+func StopAtConflict(gitRunner *git.Runner, branch string, lineage []string) error {
+	if err := SaveRestackState(gitRunner, &RestackState{Lineage: lineage}); err != nil {
+		return fmt.Errorf("conflict during restack at '%s', and 'st continue' will not know the stack: %w", branch, err)
+	}
+	return fmt.Errorf("conflict during restack at '%s' — resolve the conflicts and run 'st continue'", branch)
+}
+
 // LoadRestackState reads the restack state from disk.
 func LoadRestackState(gitRunner *git.Runner) (*RestackState, error) {
 	data, err := os.ReadFile(restackStatePath(gitRunner))
@@ -347,38 +356,18 @@ func (e *Engine) restackBranches(g *graph.Graph, branches []string) (*Result, er
 	return result, nil
 }
 
-// Restack performs a restack operation starting from the root branch
+// Restack rebases startBranch and every branch above it onto its parent.
 func (e *Engine) Restack(g *graph.Graph, startBranch string) (*Result, error) {
-	// Get all branches in the stack
-	stackBranches := GetStackBranches(g, startBranch)
-
-	// Create backups before any destructive operations
-	var backups map[string]string
-	if e.backup != nil {
-		var err error
-		backups, err = e.backup.CreateBackupsForStack(stackBranches)
-		if err != nil {
-			return &Result{
-				Error:   fmt.Errorf("failed to create backups: %w", err),
-				Backups: backups,
-			}, err
-		}
-	}
-
-	result, err := e.restackBranches(g, stackBranches)
-	if backups != nil {
-		result.Backups = backups
-	}
-	return result, err
+	return e.RestackLineage(g, GetStackBranches(g, startBranch))
 }
 
-// RestackLineage performs a restack operation for a specific set of branches (a lineage)
-func (e *Engine) RestackLineage(g *graph.Graph, startBranch string, lineageBranches []string) (*Result, error) {
-	// Create backups before any destructive operations
+// RestackLineage backs up the given branches, then rebases each onto its
+// parent, parents first.
+func (e *Engine) RestackLineage(g *graph.Graph, branches []string) (*Result, error) {
 	var backups map[string]string
 	if e.backup != nil {
 		var err error
-		backups, err = e.backup.CreateBackupsForStack(lineageBranches)
+		backups, err = e.backup.CreateBackupsForStack(branches)
 		if err != nil {
 			return &Result{
 				Error:   fmt.Errorf("failed to create backups: %w", err),
@@ -387,7 +376,7 @@ func (e *Engine) RestackLineage(g *graph.Graph, startBranch string, lineageBranc
 		}
 	}
 
-	result, err := e.restackBranches(g, lineageBranches)
+	result, err := e.restackBranches(g, branches)
 	if backups != nil {
 		result.Backups = backups
 	}

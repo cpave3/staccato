@@ -2,7 +2,6 @@ package split
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/cpave3/staccato/pkg/graph"
@@ -31,7 +30,7 @@ func (b *builder) moveDescendants(g *graph.Graph, t *target, newTop string) (mov
 	rewritten := map[string]string{t.head: newTop} // old commit → its replacement
 	oldTips := map[string]string{t.name: t.head}
 
-	queue := childNames(g, t.name)
+	queue := g.ChildNames(t.name)
 	for len(queue) > 0 {
 		name := queue[0]
 		queue = queue[1:]
@@ -94,17 +93,7 @@ func (b *builder) moveDescendants(g *graph.Graph, t *target, newTop string) (mov
 		}
 		moved = append(moved, movedBranch{name: name, oldTip: tip, newTip: newTip, base: rewritten[parentOldTip]})
 		oldTips[name] = tip
-		queue = append(queue, childNames(g, name)...)
+		queue = append(queue, g.ChildNames(name)...)
 	}
 	return moved, stale, nil
-}
-
-// childNames returns the names of a branch's children in a stable order.
-func childNames(g *graph.Graph, parent string) []string {
-	var names []string
-	for _, child := range g.GetChildren(parent) {
-		names = append(names, child.Name)
-	}
-	sort.Strings(names)
-	return names
 }
