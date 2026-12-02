@@ -341,12 +341,9 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 			if restackResult != nil && restackResult.Conflicts {
 				result.Conflicts = true
 				result.ConflictsAt = restackResult.ConflictsAt
-				// Save restack state so `st continue` can resume
-				restack.SaveRestackState(sc.Git, &restack.RestackState{
-					Lineage: lineage,
-				})
+				stopped := restack.StopAtConflict(sc.Git, restackResult.ConflictsAt, lineage)
 				sc.Save()
-				return result, fmt.Errorf("conflict during restack at '%s' — resolve the conflicts and run 'st continue'", restackResult.ConflictsAt)
+				return result, stopped
 			}
 			// Nothing to resolve here, so nothing to stay for.
 			gitRunner.CheckoutBranch(originalBranch)

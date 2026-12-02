@@ -53,6 +53,15 @@ func SaveRestackState(gitRunner *git.Runner, state *RestackState) error {
 	return os.WriteFile(statePath, data, 0644)
 }
 
+// StopAtConflict records lineage for 'st continue' and returns the error that
+// tells the user to resolve the conflict at branch.
+func StopAtConflict(gitRunner *git.Runner, branch string, lineage []string) error {
+	if err := SaveRestackState(gitRunner, &RestackState{Lineage: lineage}); err != nil {
+		return fmt.Errorf("conflict during restack at '%s', and 'st continue' will not know the stack: %w", branch, err)
+	}
+	return fmt.Errorf("conflict during restack at '%s' — resolve the conflicts and run 'st continue'", branch)
+}
+
 // LoadRestackState reads the restack state from disk.
 func LoadRestackState(gitRunner *git.Runner) (*RestackState, error) {
 	data, err := os.ReadFile(restackStatePath(gitRunner))

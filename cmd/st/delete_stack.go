@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/cpave3/staccato/pkg/git"
 	"github.com/cpave3/staccato/pkg/hooks"
 	"github.com/cpave3/staccato/pkg/restack"
 	"github.com/spf13/cobra"
@@ -45,63 +47,40 @@ st delete-stack --branches --force`,
 				return fmt.Errorf("cannot delete-stack while on the root branch '%s'", g.Root)
 			}
 
-			// Compute lineage and filter out root
-			lineage := restack.GetLineage(g, currentBranch)
-			var toRemove []string
-			for _, b := range lineage {
-				if b != g.Root {
-					toRemove = append(toRemove, b)
-				}
-			}
-
+			toRemove := slices.DeleteFunc(restack.GetLineage(g, currentBranch), func(b string) bool { return b == g.Root })
 			if len(toRemove) == 0 {
 				printer.Println("No branches to remove.")
 				return nil
 			}
 
-			// Print summary
 			printer.Println("Removing %d branch(es) from stack: %s", len(toRemove), strings.Join(toRemove, ", "))
 
-			// Capture parent info before removal for hooks
-			branchParents := make(map[string]string)
+			if branches && !force {
+				if unpushed := unpushedBranches(gitRunner, toRemove); len(unpushed) > 0 {
+					return fmt.Errorf("branches not pushed to remote: %s\nUse --force to delete anyway", strings.Join(unpushed, ", "))
+				}
+			}
+
+			// Parents are read before the branches leave the graph, for the hooks.
+			parents := make(map[string]string)
 			for _, b := range toRemove {
 				if info, exists := g.GetBranch(b); exists {
-					branchParents[b] = info.Parent
+					parents[b] = info.Parent
 				}
 			}
-
-			// When --branches is set, check for unpushed branches
-			if branches {
-				hasRemote, _ := gitRunner.HasRemote()
-				if hasRemote && !force {
-					var unpushed []string
-					for _, b := range toRemove {
-						if !gitRunner.RemoteBranchExists(b) {
-							unpushed = append(unpushed, b)
-						}
-					}
-					if len(unpushed) > 0 {
-						return fmt.Errorf("branches not pushed to remote: %s\nUse --force to delete anyway", strings.Join(unpushed, ", "))
-					}
-				}
-			}
-
-			// Remove from graph in reverse order (leaves first)
+			// Leaves first.
 			for i := len(toRemove) - 1; i >= 0; i-- {
 				g.RemoveBranch(toRemove[i])
 			}
 
-			// Save graph
 			if err := saveContext(g, repoPath, gitRunner); err != nil {
 				return fmt.Errorf("failed to save graph: %w", err)
 			}
 
-			// Check out root
 			if err := gitRunner.CheckoutBranch(g.Root); err != nil {
 				return fmt.Errorf("failed to checkout root branch '%s': %w", g.Root, err)
 			}
 
-			// Delete git branches if requested
 			if branches {
 				for _, b := range toRemove {
 					if err := gitRunner.DeleteBranch(b, true); err != nil {
@@ -118,7 +97,7 @@ st delete-stack --branches --force`,
 					Event:    hooks.PostBranchDelete,
 					RepoPath: repoPath,
 					Branch:   b,
-					Data:     map[string]any{"parent": branchParents[b]},
+					Data:     map[string]any{"parent": parents[b]},
 				})
 			}
 
@@ -130,4 +109,19 @@ st delete-stack --branches --force`,
 	cmd.Flags().BoolVarP(&force, "force", "f", false, "With --branches, delete branches that were never pushed too")
 
 	return cmd
+}
+
+// unpushedBranches returns those of names that origin does not have; none when
+// there is no remote to push to.
+func unpushedBranches(gitRunner *git.Runner, names []string) []string {
+	if hasRemote, _ := gitRunner.HasRemote(); !hasRemote {
+		return nil
+	}
+	var unpushed []string
+	for _, name := range names {
+		if !gitRunner.RemoteBranchExists(name) {
+			unpushed = append(unpushed, name)
+		}
+	}
+	return unpushed
 }
