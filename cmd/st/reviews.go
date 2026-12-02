@@ -57,7 +57,6 @@ st reviews --to-current --out feedback.md`,
 				scope = reviews.ScopeToCurrent
 			}
 
-			// Resolve branches
 			branches := reviews.ResolveBranches(g, currentBranch, scope)
 			if len(branches) == 0 {
 				fmt.Fprintln(os.Stderr, "no branches in scope")
@@ -99,7 +98,6 @@ st reviews --to-current --out feedback.md`,
 				return err
 			}
 
-			// Fetch all reviews
 			items, err := reviews.FetchAll(owner, repo, prs, 5)
 			if err != nil {
 				return fmt.Errorf("failed to fetch reviews: %w", err)

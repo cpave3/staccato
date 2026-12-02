@@ -318,7 +318,6 @@ func TestBackupManager_ListAllBackups(t *testing.T) {
 	// Create a new manual backup
 	manager.CreateManualBackup([]string{"main"})
 
-	// Create a legacy manual backup
 	legacyManual := "backups/2025-01-01_12-00-00/main"
 	exec.Command("git", "-C", tmpDir, "branch", legacyManual).Run()
 
@@ -408,7 +407,6 @@ func TestRestoreStack(t *testing.T) {
 	exec.Command("git", "-C", tmpDir, "add", ".").Run()
 	exec.Command("git", "-C", tmpDir, "commit", "-m", "f2 modify").Run()
 
-	// Restore stack
 	err = manager.RestoreStack(backups)
 	if err != nil {
 		t.Fatalf("RestoreStack failed: %v", err)

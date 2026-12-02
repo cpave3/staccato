@@ -50,7 +50,6 @@ resolve it and run 'st continue'.`,
 
 			oldParent := currentBranchInfo.Parent
 
-			// Create backup manager
 			backupMgr := backup.NewManager(git, repoPath)
 
 			// Create backups of all affected branches
@@ -93,7 +92,6 @@ resolve it and run 'st continue'.`,
 
 			printer.BranchInserted(branchName, currentBranch)
 
-			// Now restack downstream branches
 			printer.Println("Restacking downstream branches...")
 
 			engine := restack.NewEngine(git, backupMgr)
@@ -114,7 +112,6 @@ resolve it and run 'st continue'.`,
 				return err
 			}
 
-			// Cleanup backups
 			backupMgr.CleanupStackBackups(affectedBranches)
 
 			printer.RestackComplete(len(result.Completed))

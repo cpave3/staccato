@@ -182,7 +182,6 @@ func TestMove(t *testing.T) {
 		repo.CreateFile("b.txt", "b")
 		repo.AddAndCommit("b commit")
 
-		// Move b onto a
 		runSt(t, "move", "--onto", "a")
 
 		g := loadGraph(t, repo)

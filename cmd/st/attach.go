@@ -290,7 +290,6 @@ func doAttachRecursively(g *graph.Graph, gitRunner *git.Runner, repoPath string,
 		items = append(items, c)
 	}
 
-	// Create list
 	l := list.New(items, list.NewDefaultDelegate(), 0, 0)
 	l.SetShowHelp(false)
 	l.SetShowFilter(false)

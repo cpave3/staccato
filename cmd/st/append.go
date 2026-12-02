@@ -47,7 +47,6 @@ The current branch has to be the trunk or a branch in the stack; add one with
 				return fmt.Errorf("branch '%s' already exists — use 'st attach %s' to add it to the stack", branchName, branchName)
 			}
 
-			// Create branch
 			err = git.CreateAndCheckoutBranch(branchName)
 			if err != nil {
 				return fmt.Errorf("failed to create branch: %w", err)

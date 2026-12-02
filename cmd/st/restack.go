@@ -111,7 +111,6 @@ st restack --to-current`,
 
 			printer.RestackStart(currentBranch)
 
-			// Create backup manager
 			backupMgr := backup.NewManager(git, repoPath)
 
 			// Perform restack for this lineage only

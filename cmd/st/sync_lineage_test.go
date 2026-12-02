@@ -20,7 +20,6 @@ func TestSyncDown(t *testing.T) {
 	repo.CreateFile("d1.txt", "d1")
 	repo.AddAndCommit("d1 commit")
 
-	// Run sync --down
 	runSt(t, "-v", "sync", "--down")
 
 	// d1 should still be in graph
