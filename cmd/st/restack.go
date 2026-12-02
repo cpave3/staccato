@@ -117,7 +117,7 @@ st restack --to-current`,
 			// Perform restack for this lineage only
 			engine := restack.NewEngine(git, backupMgr)
 			engine.Progress = restackProgressPrinter(cmd.ErrOrStderr())
-			result, err := engine.RestackLineage(g, currentBranch, lineageBranches)
+			result, err := engine.RestackLineage(g, lineageBranches)
 
 			// Save graph state (even if there was an error)
 			saveContext(g, repoPath, git)

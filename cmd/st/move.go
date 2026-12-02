@@ -77,7 +77,7 @@ st move --onto feature/api`,
 			allBranches := append([]string{currentBranch}, descendants...)
 			backupMgr := backup.NewManager(gitRunner, repoPath)
 			engine := restack.NewEngine(gitRunner, backupMgr)
-			result, restackErr := engine.RestackLineage(g, currentBranch, allBranches)
+			result, restackErr := engine.RestackLineage(g, allBranches)
 
 			if err := saveContext(g, repoPath, gitRunner); err != nil {
 				return fmt.Errorf("failed to save graph: %w", err)

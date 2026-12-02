@@ -335,7 +335,7 @@ func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
 		engine.Progress = func(branch string, index, total int) {
 			progress(Progress{Step: StepRestack, Branch: branch, Index: index, Total: total})
 		}
-		restackResult, err := engine.RestackLineage(g, originalBranch, lineage)
+		restackResult, err := engine.RestackLineage(g, lineage)
 		if err != nil {
 			if restackResult != nil && restackResult.Conflicts {
 				result.Conflicts = true
