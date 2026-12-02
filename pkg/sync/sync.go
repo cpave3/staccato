@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/cpave3/staccato/pkg/backup"
@@ -94,304 +95,390 @@ type pendingCleanup struct {
 
 // Run performs the full sync operation: fetch, detect merged, restack, push.
 func Run(sc *stcontext.StaccatoContext, opts Options) (*Result, error) {
-	g := sc.Graph
-	gitRunner := sc.Git
-
-	result := &Result{}
-	progress := func(p Progress) {
-		if opts.Progress != nil {
-			opts.Progress(p)
-		}
-	}
-
-	hasRemote, _ := gitRunner.HasRemote()
-	if !hasRemote {
+	if hasRemote, _ := sc.Git.HasRemote(); !hasRemote {
 		return nil, fmt.Errorf("no remote configured")
 	}
+	run := &syncRun{sc: sc, g: sc.Graph, git: sc.Git, opts: opts, result: &Result{}}
+	run.original, _ = sc.Git.GetCurrentBranch()
+	result := run.result
 
-	originalBranch, _ := gitRunner.GetCurrentBranch()
-
-	// 1. Fetch with prune
-	progress(Progress{Step: StepFetch})
-	if err := gitRunner.FetchPrune(); err != nil {
+	run.progress(Progress{Step: StepFetch})
+	if err := run.git.FetchPrune(); err != nil {
 		return nil, fmt.Errorf("fetch failed: %w", err)
 	}
 	result.Fetched = true
 
-	if !opts.DryRun {
-		deferred, completed, err := retryPendingCleanup(sc)
-		if err != nil {
-			return result, err
-		}
-		result.DeferredBranchDeletions = appendUnique(result.DeferredBranchDeletions, deferred...)
-		result.CompletedBranchDeletions = appendUnique(result.CompletedBranchDeletions, completed...)
-	}
-
-	// Reconcile shared graph after local cleanup so deleted branches are not
-	// revived from stale shared metadata.
-	if sc.IsShared() {
-		reconcileSharedGraph(g, sc.SharedRef(), gitRunner)
-	}
-
-	// Take the stacks other clones published. This follows the shared graph,
-	// which leaves out branches this clone does not have.
-	report, err := sc.Reconcile()
+	report, err := run.reconcile()
 	if err != nil {
-		return result, fmt.Errorf("failed to read the stack metadata: %w", err)
+		return result, err
 	}
-	result.Notices = report.Notices
-
-	trunk := g.Root
-	if originalBranch != trunk {
-		if _, tracked := g.GetBranch(originalBranch); tracked && !opts.DryRun {
-			if _, err := sc.EnsureLocal(restack.GetLineage(g, originalBranch)); err != nil {
-				return result, err
-			}
-		}
+	active, err := run.activeLineage()
+	if err != nil {
+		return result, err
 	}
-	activeLineage := localLineage(sc, originalBranch)
-	if originalBranch == trunk && !opts.DryRun {
-		// A branch checked out here needs the ones it is stacked on, which may
-		// never have been.
-		for _, branch := range activeLineage {
-			if _, err := sc.EnsureLocal(restack.GetAncestors(g, branch)); err != nil {
-				return result, err
-			}
-		}
-		activeLineage = localLineage(sc, originalBranch)
-	}
-
-	// Dry-run: report what would happen without making changes
 	if opts.DryRun {
-		if gitRunner.RemoteBranchExists(trunk) {
-			isAnc, err := gitRunner.IsAncestor(trunk, "origin/"+trunk)
-			if err == nil && isAnc {
-				behindTrunk, _ := gitRunner.IsAncestor("origin/"+trunk, trunk)
-				if !behindTrunk {
-					result.TrunkUpdated = true
-				}
-			}
-		}
-
-		progress(Progress{Step: StepDetectMerged, Total: countLocal(sc)})
-		merged, err := DetectMergedBranches(g, gitRunner, trunk)
-		if err != nil {
-			return nil, fmt.Errorf("failed to detect merged branches: %w", err)
-		}
-		result.MergedBranches = merged
-
-		if !opts.DownOnly {
-			for _, branch := range activeLineage {
-				if branch == trunk {
-					continue
-				}
-				result.PushedBranches = append(result.PushedBranches, branch)
-			}
-		}
-
-		return result, nil
+		return run.dryRun(active)
 	}
 
-	// 2. Fast-forward trunk
-	if gitRunner.RemoteBranchExists(trunk) {
-		trunkBefore, _ := gitRunner.GetCommitSHA(trunk)
-		if originalBranch == trunk {
-			if err := gitRunner.MergeFFOnly("origin/" + trunk); err == nil {
-				trunkAfter, _ := gitRunner.GetCommitSHA(trunk)
-				result.TrunkUpdated = trunkAfter != trunkBefore
-			}
-		} else {
-			if err := gitRunner.FastForwardBranch(trunk, "origin/"+trunk); err == nil {
-				trunkAfter, _ := gitRunner.GetCommitSHA(trunk)
-				result.TrunkUpdated = trunkAfter != trunkBefore
-			}
-		}
-	}
+	run.fastForwardTrunk()
 
 	// Branches another clone moved and this one did not change come first, so
 	// that nothing below works on, or pushes, outdated commits.
-	updated, blocked, err := sc.TakePublished(activeLineage)
+	updated, blocked, err := sc.TakePublished(active)
 	result.UpdatedBranches = updated
 	if err != nil {
 		return result, err
 	}
 
-	// 3. Detect merged branches
-	progress(Progress{Step: StepDetectMerged, Total: countLocal(sc)})
-	merged, err := DetectMergedBranches(g, gitRunner, trunk)
+	merged, err := run.detectMerged()
 	if err != nil {
-		return nil, fmt.Errorf("failed to detect merged branches: %w", err)
+		return nil, err
 	}
-	result.MergedBranches = merged
-
-	// 4. Remove merged branches
-	for _, branch := range merged {
-		b, exists := g.GetBranch(branch)
-		if !exists {
-			continue
-		}
-		parent := b.Parent
-		g.ReparentChildren(branch, parent)
-		g.RemoveBranch(branch)
-
-		cur, _ := gitRunner.GetCurrentBranch()
-		if cur == branch {
-			if hasChanges, _ := gitRunner.HasUncommittedChanges(); hasChanges {
-				gitRunner.StashPush(fmt.Sprintf("st-sync: changes from merged branch %s", branch))
-				result.StashedFromBranch = branch
-			}
-			if err := gitRunner.CheckoutBranch(trunk); err != nil {
-				return result, fmt.Errorf("failed to checkout trunk '%s': %w", trunk, err)
-			}
-			originalBranch = trunk
-		}
-		worktree, checkedOut, worktreeErr := gitRunner.BranchWorktree(branch)
-		if worktreeErr != nil {
-			return result, fmt.Errorf("failed to inspect worktrees before deleting merged branch '%s': %w", branch, worktreeErr)
-		}
-		if checkedOut {
-			result.DeferredBranchDeletions = appendUnique(result.DeferredBranchDeletions, branch)
-			if err := addPendingCleanup(sc.GitDir(), branch); err != nil {
-				return result, fmt.Errorf("failed to record deferred branch deletion for '%s' checked out at '%s': %w", branch, worktree, err)
-			}
-			continue
-		}
-		if err := gitRunner.DeleteBranch(branch, true); err != nil {
-			return result, fmt.Errorf("failed to delete merged branch '%s': %w", branch, err)
-		}
+	if err := run.removeMerged(merged); err != nil {
+		return result, err
 	}
-
-	// Another clone removed the metadata, and the merge is not to be seen in the
-	// trunk: the branch was amended before it, or not merged but detached.
-	var gone []string
-	for _, branch := range report.Gone {
-		if _, tracked := g.GetBranch(branch); tracked {
-			gone = append(gone, branch)
-		}
-	}
-	// Without the branch on origin, and with nothing here that was not
-	// published, there is nothing left to stack.
-	retired, err := sc.Meta().Retired(gone)
+	retired, err := run.dropGoneOnOrigin(report.Gone)
 	if err != nil {
-		return result, fmt.Errorf("failed to look for branches deleted on origin: %w", err)
+		return result, err
 	}
-	result.Retired = retired
-	for _, branch := range retired {
-		b, _ := g.GetBranch(branch)
-		g.ReparentChildren(branch, b.Parent)
-		g.RemoveBranch(branch)
-	}
-	// Otherwise taking it out of the stack here is the user's decision.
-	for _, branch := range gone {
-		if _, tracked := g.GetBranch(branch); tracked {
-			result.TakenOut = append(result.TakenOut, branch)
-		}
-	}
-
-	// Merged and deleted on the remote, and not in this clone either.
-	orphans, err := sc.Meta().Orphans(trackedNames(g))
+	orphans, err := run.dropOrphans()
 	if err != nil {
-		return result, fmt.Errorf("failed to look for branches deleted on origin: %w", err)
+		return result, err
 	}
-	for _, branch := range orphans {
-		b, _ := g.GetBranch(branch)
-		g.ReparentChildren(branch, b.Parent)
-		g.RemoveBranch(branch)
-	}
-
-	// 5. Save graph if branches were removed
 	if len(merged)+len(retired)+len(orphans) > 0 {
 		if err := sc.Save(); err != nil {
 			return nil, fmt.Errorf("failed to save graph: %w", err)
 		}
 	}
 
-	// 6. Restack only branches from the lineage that was active when sync began.
-	// Snapshotting before cleanup matters when the active branch was merged: using
-	// trunk at that point would select every lineage in the graph.
-	held := heldBack(g, blocked)
-	lineage := make([]string, 0, len(activeLineage))
-	for _, branch := range activeLineage {
-		if branch == trunk {
-			lineage = append(lineage, branch)
-			continue
-		}
-		if _, exists := g.GetBranch(branch); !exists || held[branch] {
-			continue
-		}
-		if missing := missingAncestor(sc, branch); missing != "" {
-			result.Notices = append(result.Notices, fmt.Sprintf("%s was not restacked: %s, below it, is not in this clone", branch, missing))
-			continue
-		}
-		lineage = append(lineage, branch)
-	}
+	held := heldBack(run.g, blocked)
 	// Told whatever becomes of the restack, which may fail for the same reason.
 	for _, b := range blocked {
 		result.FailedPushes = append(result.FailedPushes, FailedPush{Branch: b.Branch, Reason: b.Reason})
 	}
-	if len(lineage) > 1 { // more than just root
-		backupMgr := backup.NewManager(gitRunner, sc.RepoPath)
-		engine := restack.NewEngine(gitRunner, backupMgr)
-		engine.Progress = func(branch string, index, total int) {
-			progress(Progress{Step: StepRestack, Branch: branch, Index: index, Total: total})
-		}
-		restackResult, err := engine.RestackLineage(g, originalBranch, lineage)
-		if err != nil {
-			if restackResult != nil && restackResult.Conflicts {
-				result.Conflicts = true
-				result.ConflictsAt = restackResult.ConflictsAt
-				// Save restack state so `st continue` can resume
-				restack.SaveRestackState(sc.Git, &restack.RestackState{
-					Lineage: lineage,
-				})
-				sc.Save()
-				return result, fmt.Errorf("conflict during restack at '%s' — resolve the conflicts and run 'st continue'", restackResult.ConflictsAt)
-			}
-			// Nothing to resolve here, so nothing to stay for.
-			gitRunner.CheckoutBranch(originalBranch)
-			return result, fmt.Errorf("restack failed: %w", err)
-		}
-		result.RestackedCount = len(restackResult.Completed)
-		sc.Save()
+	if err := run.restack(run.toRestack(active, held)); err != nil {
+		return result, err
 	}
 
-	// 7. Push remaining branches, each with its metadata, then the metadata
-	// that changed without a branch to push.
 	if !opts.DownOnly {
 		// Only what was compared with origin above: a lineage that widened since,
 		// to the trunk's, would bring in branches that may be outdated.
-		left := map[string]bool{}
-		for _, branch := range append(merged, retired...) {
-			left[branch] = true
-		}
-		var toPush []string
-		for _, branch := range activeLineage {
-			if !left[branch] {
-				toPush = append(toPush, branch)
-			}
-		}
-		if err := pushAll(sc, result, toPush, held, blocked, progress); err != nil {
+		left := slices.Concat(merged, retired)
+		toPush := slices.DeleteFunc(slices.Clone(active), func(b string) bool { return slices.Contains(left, b) })
+		if err := pushAll(sc, result, toPush, held, blocked, run.progress); err != nil {
 			return result, err
 		}
+		run.pushSharedGraph()
 	}
 
-	// 8. Push shared graph ref if in shared mode
-	if !opts.DownOnly && sc.IsShared() {
-		progress(Progress{Step: StepPushGraph})
-		if err := gitRunner.PushRef(sc.SharedRef()); err != nil {
-			result.FailedPushes = append(result.FailedPushes, pushFailure(sc.SharedRef(), err))
-		}
-	}
-
-	// 9. Restore original branch if it still exists
-	if originalBranch != "" {
-		exists, _ := gitRunner.BranchExists(originalBranch)
-		if exists {
-			gitRunner.CheckoutBranch(originalBranch)
-		}
-	}
-
+	run.returnToOriginal()
 	return result, nil
+}
+
+// syncRun is one run of Run: what its steps share.
+type syncRun struct {
+	sc     *stcontext.StaccatoContext
+	g      *graph.Graph
+	git    *git.Runner
+	opts   Options
+	result *Result
+	// original is the branch to return to: the one checked out when the sync
+	// began, or the trunk when that one was merged.
+	original string
+}
+
+func (run *syncRun) progress(p Progress) {
+	if run.opts.Progress != nil {
+		run.opts.Progress(p)
+	}
+}
+
+// reconcile finishes branch deletions an earlier sync deferred, then takes the
+// stacks other clones published.
+func (run *syncRun) reconcile() (*stackmeta.Report, error) {
+	if !run.opts.DryRun {
+		deferred, completed, err := retryPendingCleanup(run.sc)
+		if err != nil {
+			return nil, err
+		}
+		run.result.DeferredBranchDeletions = appendUnique(run.result.DeferredBranchDeletions, deferred...)
+		run.result.CompletedBranchDeletions = appendUnique(run.result.CompletedBranchDeletions, completed...)
+	}
+
+	// After the local cleanup, so that deleted branches are not revived from
+	// stale shared metadata.
+	if run.sc.IsShared() {
+		reconcileSharedGraph(run.g, run.sc.SharedRef(), run.git)
+	}
+
+	// This follows the shared graph, which leaves out branches this clone does
+	// not have.
+	report, err := run.sc.Reconcile()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the stack metadata: %w", err)
+	}
+	run.result.Notices = report.Notices
+	return report, nil
+}
+
+// activeLineage is the lineage of the branch the sync began on, the only one
+// it restacks and pushes. Its branches that exist only on origin are created
+// first, except in a dry run.
+func (run *syncRun) activeLineage() ([]string, error) {
+	trunk := run.g.Root
+	_, tracked := run.g.GetBranch(run.original)
+	if run.original != trunk && tracked && !run.opts.DryRun {
+		if _, err := run.sc.EnsureLocal(restack.GetLineage(run.g, run.original)); err != nil {
+			return nil, err
+		}
+	}
+	active := localLineage(run.sc, run.original)
+	if run.original != trunk || run.opts.DryRun {
+		return active, nil
+	}
+	// A branch checked out here needs the ones it is stacked on, which may
+	// never have been.
+	for _, branch := range active {
+		if _, err := run.sc.EnsureLocal(restack.GetAncestors(run.g, branch)); err != nil {
+			return nil, err
+		}
+	}
+	return localLineage(run.sc, run.original), nil
+}
+
+// dryRun reports what a sync would do, changing nothing.
+func (run *syncRun) dryRun(active []string) (*Result, error) {
+	trunk := run.g.Root
+	if run.git.RemoteBranchExists(trunk) {
+		if behind, err := run.git.IsAncestor(trunk, "origin/"+trunk); err == nil && behind {
+			current, _ := run.git.IsAncestor("origin/"+trunk, trunk)
+			run.result.TrunkUpdated = !current
+		}
+	}
+	merged, err := run.detectMerged()
+	if err != nil {
+		return nil, err
+	}
+	run.result.MergedBranches = merged
+	if !run.opts.DownOnly {
+		for _, branch := range active {
+			if branch != trunk {
+				run.result.PushedBranches = append(run.result.PushedBranches, branch)
+			}
+		}
+	}
+	return run.result, nil
+}
+
+// fastForwardTrunk brings the trunk up to origin's, where that is a fast
+// forward.
+func (run *syncRun) fastForwardTrunk() {
+	trunk := run.g.Root
+	if !run.git.RemoteBranchExists(trunk) {
+		return
+	}
+	before, _ := run.git.GetCommitSHA(trunk)
+	var err error
+	if run.original == trunk {
+		err = run.git.MergeFFOnly("origin/" + trunk)
+	} else {
+		err = run.git.FastForwardBranch(trunk, "origin/"+trunk)
+	}
+	if err == nil {
+		after, _ := run.git.GetCommitSHA(trunk)
+		run.result.TrunkUpdated = after != before
+	}
+}
+
+func (run *syncRun) detectMerged() ([]string, error) {
+	run.progress(Progress{Step: StepDetectMerged, Total: countLocal(run.sc)})
+	merged, err := DetectMergedBranches(run.g, run.git, run.g.Root)
+	if err != nil {
+		return nil, fmt.Errorf("failed to detect merged branches: %w", err)
+	}
+	run.result.MergedBranches = merged
+	return merged, nil
+}
+
+// removeMerged takes the merged branches out of their stacks and deletes
+// them. One checked out here is left for the trunk first, with its changes
+// stashed; one checked out in another worktree is deleted by a later sync.
+func (run *syncRun) removeMerged(merged []string) error {
+	for _, branch := range merged {
+		if _, exists := run.g.GetBranch(branch); !exists {
+			continue
+		}
+		unstack(run.g, branch)
+		if err := run.leaveIfCheckedOut(branch); err != nil {
+			return err
+		}
+		if err := run.deleteMerged(branch); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// leaveIfCheckedOut checks out the trunk if branch is checked out, stashing
+// its uncommitted changes.
+func (run *syncRun) leaveIfCheckedOut(branch string) error {
+	if cur, _ := run.git.GetCurrentBranch(); cur != branch {
+		return nil
+	}
+	if hasChanges, _ := run.git.HasUncommittedChanges(); hasChanges {
+		run.git.StashPush(fmt.Sprintf("st-sync: changes from merged branch %s", branch))
+		run.result.StashedFromBranch = branch
+	}
+	if err := run.git.CheckoutBranch(run.g.Root); err != nil {
+		return fmt.Errorf("failed to checkout trunk '%s': %w", run.g.Root, err)
+	}
+	run.original = run.g.Root
+	return nil
+}
+
+// deleteMerged deletes a merged branch, or records it for a later sync when
+// another worktree has it checked out.
+func (run *syncRun) deleteMerged(branch string) error {
+	worktree, checkedOut, err := run.git.BranchWorktree(branch)
+	if err != nil {
+		return fmt.Errorf("failed to inspect worktrees before deleting merged branch '%s': %w", branch, err)
+	}
+	if checkedOut {
+		run.result.DeferredBranchDeletions = appendUnique(run.result.DeferredBranchDeletions, branch)
+		if err := addPendingCleanup(run.sc.GitDir(), branch); err != nil {
+			return fmt.Errorf("failed to record deferred branch deletion for '%s' checked out at '%s': %w", branch, worktree, err)
+		}
+		return nil
+	}
+	if err := run.git.DeleteBranch(branch, true); err != nil {
+		return fmt.Errorf("failed to delete merged branch '%s': %w", branch, err)
+	}
+	return nil
+}
+
+// dropGoneOnOrigin handles the branches whose metadata another clone removed,
+// while the merge is not to be seen in the trunk: the branch was amended
+// before it, or not merged but detached. Without the branch on origin, and with
+// nothing here that was not published, there is nothing left to stack, and it
+// is retired; otherwise taking it out of the stack here is the user's
+// decision. It returns the retired branches.
+func (run *syncRun) dropGoneOnOrigin(goneOnOrigin []string) ([]string, error) {
+	var gone []string
+	for _, branch := range goneOnOrigin {
+		if _, tracked := run.g.GetBranch(branch); tracked {
+			gone = append(gone, branch)
+		}
+	}
+	retired, err := run.sc.Meta().Retired(gone)
+	if err != nil {
+		return nil, fmt.Errorf("failed to look for branches deleted on origin: %w", err)
+	}
+	run.result.Retired = retired
+	for _, branch := range retired {
+		unstack(run.g, branch)
+	}
+	for _, branch := range gone {
+		if _, tracked := run.g.GetBranch(branch); tracked {
+			run.result.TakenOut = append(run.result.TakenOut, branch)
+		}
+	}
+	return retired, nil
+}
+
+// dropOrphans takes out of the graph the branches merged and deleted on the
+// remote that this clone does not have either.
+func (run *syncRun) dropOrphans() ([]string, error) {
+	orphans, err := run.sc.Meta().Orphans(slices.Sorted(maps.Keys(run.g.Branches)))
+	if err != nil {
+		return nil, fmt.Errorf("failed to look for branches deleted on origin: %w", err)
+	}
+	for _, branch := range orphans {
+		unstack(run.g, branch)
+	}
+	return orphans, nil
+}
+
+// toRestack is the part of the lineage active when the sync began that can be
+// restacked: still in the graph, not held back, and with every branch below it
+// here. Taking the lineage from before the cleanup matters when the active
+// branch was merged: the trunk's lineage would be every stack in the graph.
+func (run *syncRun) toRestack(active []string, held map[string]bool) []string {
+	lineage := make([]string, 0, len(active))
+	for _, branch := range active {
+		if branch == run.g.Root {
+			lineage = append(lineage, branch)
+			continue
+		}
+		if _, exists := run.g.GetBranch(branch); !exists || held[branch] {
+			continue
+		}
+		if missing := missingAncestor(run.sc, branch); missing != "" {
+			run.result.Notices = append(run.result.Notices, fmt.Sprintf("%s was not restacked: %s, below it, is not in this clone", branch, missing))
+			continue
+		}
+		lineage = append(lineage, branch)
+	}
+	return lineage
+}
+
+// restack rebases lineage onto its parents and saves the graph. A conflict
+// stops the sync there, for 'st continue'.
+func (run *syncRun) restack(lineage []string) error {
+	if len(lineage) <= 1 { // just the trunk
+		return nil
+	}
+	engine := restack.NewEngine(run.git, backup.NewManager(run.git, run.sc.RepoPath))
+	engine.Progress = func(branch string, index, total int) {
+		run.progress(Progress{Step: StepRestack, Branch: branch, Index: index, Total: total})
+	}
+	restacked, err := engine.RestackLineage(run.g, lineage)
+	if err == nil {
+		run.result.RestackedCount = len(restacked.Completed)
+		run.sc.Save()
+		return nil
+	}
+	if restacked != nil && restacked.Conflicts {
+		run.result.Conflicts = true
+		run.result.ConflictsAt = restacked.ConflictsAt
+		stopped := restack.StopAtConflict(run.git, restacked.ConflictsAt, lineage)
+		run.sc.Save()
+		return stopped
+	}
+	// Nothing to resolve here, so nothing to stay for.
+	run.git.CheckoutBranch(run.original)
+	return fmt.Errorf("restack failed: %w", err)
+}
+
+// pushSharedGraph pushes the shared graph ref, in shared mode.
+func (run *syncRun) pushSharedGraph() {
+	if !run.sc.IsShared() {
+		return
+	}
+	run.progress(Progress{Step: StepPushGraph})
+	if err := run.git.PushRef(run.sc.SharedRef()); err != nil {
+		run.result.FailedPushes = append(run.result.FailedPushes, pushFailure(run.sc.SharedRef(), err))
+	}
+}
+
+// returnToOriginal checks out the branch the sync began on, if it still
+// exists.
+func (run *syncRun) returnToOriginal() {
+	if run.original == "" {
+		return
+	}
+	if exists, _ := run.git.BranchExists(run.original); exists {
+		run.git.CheckoutBranch(run.original)
+	}
+}
+
+// unstack takes branch out of the graph, moving its children onto its parent.
+func unstack(g *graph.Graph, branch string) {
+	b, ok := g.GetBranch(branch)
+	if !ok {
+		return
+	}
+	g.ReparentChildren(branch, b.Parent)
+	g.RemoveBranch(branch)
 }
 
 // localLineage is branch's lineage, as far as this clone has its branches: the
@@ -438,15 +525,6 @@ func countLocal(sc *stcontext.StaccatoContext) int {
 		}
 	}
 	return n
-}
-
-func trackedNames(g *graph.Graph) []string {
-	names := make([]string, 0, len(g.Branches))
-	for name := range g.Branches {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }
 
 // pushAll pushes the branches of lineage with their metadata, announcing each to

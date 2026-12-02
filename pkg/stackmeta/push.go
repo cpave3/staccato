@@ -3,6 +3,8 @@ package stackmeta
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/cpave3/staccato/pkg/git"
@@ -240,7 +242,7 @@ func (s *Store) PushPending(skip map[string]bool) (updated, removed []string, fa
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	for _, name := range sortedKeys(synced) {
+	for _, name := range slices.Sorted(maps.Keys(synced)) {
 		if synced[name].Pending != "" && !skip[name] {
 			failures = append(failures, Failure{name, errPending(name)})
 		}
@@ -263,7 +265,7 @@ func (s *Store) PushPending(skip map[string]bool) (updated, removed []string, fa
 		}
 		updated = append(updated, name)
 	}
-	for _, name := range sortedKeys(r.fetched) {
+	for _, name := range slices.Sorted(maps.Keys(r.fetched)) {
 		// Metadata never held here was not removed here.
 		if r.local[name] != "" || synced[name].Meta == "" || synced[name].Pending != "" {
 			continue
@@ -290,7 +292,7 @@ func parentsFirst(local map[string]string, entries map[string]Entry) []string {
 		visit(entries[local[name]].Parent)
 		names = append(names, name)
 	}
-	for _, name := range sortedKeys(local) {
+	for _, name := range slices.Sorted(maps.Keys(local)) {
 		visit(name)
 	}
 	return names

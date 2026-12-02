@@ -111,33 +111,25 @@ st restack --to-current`,
 
 			printer.RestackStart(currentBranch)
 
-			// Create backup manager
 			backupMgr := backup.NewManager(git, repoPath)
 
 			// Perform restack for this lineage only
 			engine := restack.NewEngine(git, backupMgr)
 			engine.Progress = restackProgressPrinter(cmd.ErrOrStderr())
-			result, err := engine.RestackLineage(g, currentBranch, lineageBranches)
+			result, err := engine.RestackLineage(g, lineageBranches)
 
 			// Save graph state (even if there was an error)
 			saveContext(g, repoPath, git)
 
 			if err != nil {
-				if result.Conflicts {
-					// Save restack state so continue knows the lineage
-					restack.SaveRestackState(git, &restack.RestackState{
-						Lineage: lineageBranches,
-					})
-					printer.ConflictDetected(result.ConflictsAt)
-
+				if conflict := stopOnConflict(git, printer, result, lineageBranches); conflict != nil {
 					hookRunner.Fire(hooks.Context{
 						Event:    hooks.PostRestackConflict,
 						RepoPath: repoPath,
 						Branch:   currentBranch,
 						Data:     map[string]any{"conflict_branch": result.ConflictsAt},
 					})
-
-					return fmt.Errorf("conflict during restack at '%s' — resolve the conflicts and run 'st continue'", result.ConflictsAt)
+					return conflict
 				}
 
 				// Check if we should restore

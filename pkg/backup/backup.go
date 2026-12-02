@@ -81,7 +81,6 @@ func (m *Manager) RestoreBackup(branchName, backupName string) error {
 		return fmt.Errorf("failed to resolve backup SHA: %w", err)
 	}
 
-	// Get current branch
 	currentBranch, err := m.git.GetCurrentBranch()
 	if err != nil {
 		return fmt.Errorf("failed to get current branch: %w", err)
@@ -114,7 +113,6 @@ func (m *Manager) RestoreBackup(branchName, backupName string) error {
 		}
 	}
 
-	// Delete the backup branch
 	m.git.DeleteBranch(backupName, true)
 
 	return nil

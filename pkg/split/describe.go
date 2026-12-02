@@ -141,7 +141,7 @@ func resolveTarget(sc *stcontext.StaccatoContext, branch string) (*target, error
 		base:     base,
 		head:     head,
 		upToDate: upToDate,
-		children: childNames(sc.Graph, branch),
+		children: sc.Graph.ChildNames(branch),
 	}, nil
 }
 

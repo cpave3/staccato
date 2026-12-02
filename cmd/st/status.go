@@ -100,7 +100,7 @@ func statusTree(g *graph.Graph, branch, currentBranch string, prStatus map[strin
 		node.CheckStatus = info.CheckStatus
 		node.PRURL = info.URL
 	}
-	for _, child := range childNames(g, branch) {
+	for _, child := range g.ChildNames(branch) {
 		node.Children = append(node.Children, statusTree(g, child, currentBranch, prStatus))
 	}
 	return node

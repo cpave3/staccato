@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -120,7 +122,7 @@ func chainsFromPRs(g *graph.Graph, r *git.Runner, prs []forge.OpenPR) chains {
 	sort.Strings(c.problems)
 	for progress := true; progress; {
 		progress = false
-		for _, head := range sortedNames(left) {
+		for _, head := range slices.Sorted(maps.Keys(left)) {
 			parent := base[head]
 			if _, tracked := g.Branches[parent]; !tracked && parent != g.Root {
 				continue
@@ -134,7 +136,7 @@ func chainsFromPRs(g *graph.Graph, r *git.Runner, prs []forge.OpenPR) chains {
 			c.added = append(c.added, head)
 		}
 	}
-	for _, head := range sortedNames(left) {
+	for _, head := range slices.Sorted(maps.Keys(left)) {
 		c.problems = append(c.problems, fmt.Sprintf("%s: left out: its base %s is neither the trunk (%s) nor in a stack", head, base[head], g.Root))
 	}
 	return c
@@ -198,13 +200,4 @@ func pushMetadata(sc *stcontext.StaccatoContext, names []string, withNames bool)
 		return fmt.Errorf("%d push(es) failed: %s", len(failed), strings.Join(failed, ", "))
 	}
 	return nil
-}
-
-func sortedNames(set map[string]bool) []string {
-	names := make([]string, 0, len(set))
-	for name := range set {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }

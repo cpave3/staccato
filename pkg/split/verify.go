@@ -29,7 +29,7 @@ const verifyTailLines = 40
 // error.
 func verify(sc *stcontext.StaccatoContext, built []builtSlice, command string, out io.Writer) (err error) {
 	g := sc.Git
-	if dirty, err := trackedChanges(sc); err != nil {
+	if dirty, err := sc.Git.TrackedChanges(); err != nil {
 		return err
 	} else if dirty != "" {
 		return fmt.Errorf("verifying checks out each slice in turn, and uncommitted changes would be carried into them — commit or stash them first")
@@ -91,7 +91,7 @@ func verify(sc *stcontext.StaccatoContext, built []builtSlice, command string, o
 		// The command must leave tracked files alone: its changes would be
 		// carried into the next slice and into the starting checkout. They are
 		// stashed rather than discarded.
-		changed, err := trackedChanges(sc)
+		changed, err := sc.Git.TrackedChanges()
 		if err != nil {
 			return err
 		}
@@ -115,16 +115,6 @@ func verify(sc *stcontext.StaccatoContext, built []builtSlice, command string, o
 		}
 	}
 	return nil
-}
-
-// trackedChanges returns the porcelain status of tracked files, empty when
-// there are no staged or unstaged changes. Untracked files are ignored.
-func trackedChanges(sc *stcontext.StaccatoContext) (string, error) {
-	out, err := sc.Git.Output(nil, "", "status", "--porcelain", "--untracked-files=no")
-	if err != nil {
-		return "", fmt.Errorf("check working tree: %w", err)
-	}
-	return strings.TrimRight(out, "\n"), nil
 }
 
 // lastLines returns the last n lines of s.

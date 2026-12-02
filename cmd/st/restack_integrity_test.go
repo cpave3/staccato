@@ -43,7 +43,6 @@ func TestRestackRestoreIntegrity(t *testing.T) {
 		repo.Checkout("s3")
 		runStExpectError(t, "restack")
 
-		// Restore all
 		runSt(t, "restore", "--all")
 
 		// Verify all branches have original SHAs

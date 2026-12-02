@@ -25,7 +25,6 @@ func TestSyncDetectsRegularMerge(t *testing.T) {
 	repo.CreateFile("m2.txt", "m2")
 	repo.AddAndCommit("m2 commit")
 
-	// Push m1 to origin
 	repo.RunGit("push", "origin", "m1")
 
 	// Simulate regular merge: fast-forward origin/main to include m1,
@@ -95,7 +94,6 @@ func TestSyncDetectsSquashMerge(t *testing.T) {
 	// Delete origin/m1 (simulating GitHub deleting the branch after squash merge)
 	runGitInDir(t, originDir, "branch", "-D", "m1")
 
-	// Run sync
 	out := runSt(t, "-v", "sync")
 
 	// m1 should be removed
@@ -366,7 +364,6 @@ func TestSyncSkipsUnpushedBranches(t *testing.T) {
 	repo.CreateFile("m1-unique.txt", "unique content that is NOT on main")
 	repo.AddAndCommit("m1 commit")
 
-	// Run sync
 	runSt(t, "-v", "sync")
 
 	// m1 should still be in graph (not removed — it was never pushed
@@ -444,7 +441,6 @@ func TestSyncUserOnMergedBranch(t *testing.T) {
 	// Stay on m1 (the merged branch)
 	repo.Checkout("m1")
 
-	// Run sync
 	runSt(t, "-v", "sync")
 
 	// Should end up on trunk

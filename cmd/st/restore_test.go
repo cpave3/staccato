@@ -39,7 +39,6 @@ func TestRestore(t *testing.T) {
 		repo.CreateFile("f1.txt", "f1 original")
 		repo.AddAndCommit("f1 commit")
 
-		// Create a backup branch
 		cmd := exec.Command("git", "branch", "backup/f1/9999999999", "f1")
 		cmd.Dir = repo.Dir
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -69,7 +68,6 @@ func TestRestore(t *testing.T) {
 		cmd.Dir = repo.Dir
 		cmd.Run()
 
-		// Restore all
 		out := runSt(t, "restore", "--all")
 		assertContains(t, out, "Restored")
 	})
@@ -164,7 +162,6 @@ func TestRestore(t *testing.T) {
 		repo.Checkout("f2")
 		runStExpectError(t, "restack")
 
-		// Restore --all
 		runSt(t, "restore", "--all")
 
 		// Load graph and check that SHAs match actual branch tips
@@ -222,7 +219,6 @@ func TestRestore(t *testing.T) {
 			}
 		}
 
-		// Restore --all
 		runSt(t, "restore", "--all")
 
 		// Assert upstream tracking survived for all branches

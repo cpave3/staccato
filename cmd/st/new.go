@@ -37,7 +37,6 @@ that already exists is refused: add that branch to the stack with 'st attach'.`,
 				return fmt.Errorf("branch '%s' already exists — use 'st attach %s' to add it to the stack", branchName, branchName)
 			}
 
-			// Create branch from root
 			err = git.CreateAndCheckoutBranchFrom(branchName, g.Root)
 			if err != nil {
 				return fmt.Errorf("failed to create branch: %w", err)
